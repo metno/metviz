@@ -5,6 +5,7 @@ variable and time index from a sample dataset and shows a plot together
 with the corresponding location on an ipyleaflet map.
 """
 
+import functools
 import os
 import sys
 
@@ -22,6 +23,14 @@ import panel as pn
 import xarray as xr
 from bokeh.models import HoverTool
 from common.data_access import build_data_access
+from common.trajectory import (
+    drop_missing_positions,
+    fit_view,
+    latlon_names,
+    select_trajectory,
+    track_points,
+    trajectory_labels,
+)
 from geographiclib.geodesic import Geodesic
 from ipyleaflet import Map, Marker, Polyline, WMSLayer
 from ipywidgets import HTML
@@ -103,13 +112,37 @@ url = (
     if pn.state.session_args.get("url")
     else RESOURCES["a"]
 )
-ds = _open_dataset(url)
+ds_all = _open_dataset(url)
 
-# Identify plottable variables: at least one dimension and the leading dim is present.
+lat_name, lon_name = latlon_names(ds_all)
+if lat_name is None or lon_name is None:
+    raise RuntimeError("No latitude/longitude variables found in the dataset.")
+
+
+@functools.cache
+def trajectory_ds(index: int) -> xr.Dataset:
+    """The `index`-th trajectory, 1-D along time and limited to its valid positions.
+
+    CF trajectory files may carry an instance dimension, e.g. lat(trajectory, time),
+    padded with NaN where a trajectory has no record.
+    """
+    return drop_missing_positions(select_trajectory(ds_all, index))
+
+
+# One entry per trajectory that has at least one valid position.
+trajectories = {
+    label: i
+    for i, label in enumerate(trajectory_labels(ds_all))
+    if trajectory_ds(i).sizes.get("time", 0) > 0
+}
+if not trajectories:
+    raise RuntimeError("No trajectory with valid positions found in the dataset.")
+
+# Identify plottable variables: numeric and varying along the time axis.
 plottable_vars = [
     name
-    for name in ds.data_vars
-    if getattr(ds[name], "ndim", 0) >= 1 and ds[name].dims[0] in ds.dims
+    for name in ds_all.data_vars
+    if "time" in ds_all[name].dims and np.issubdtype(ds_all[name].dtype, np.number)
 ]
 
 # Simple safety check for widgets initialization
@@ -118,6 +151,17 @@ if not plottable_vars:
 
 
 # Widgets
+first_traj = next(iter(trajectories.values()))
+ds = trajectory_ds(first_traj)
+
+trajectory_select = pn.widgets.Select(
+    name="Trajectory",
+    options=trajectories,
+    value=first_traj,
+    width=np.max([len(i) for i in trajectories]) * 10 + 40,
+    visible=len(trajectories) > 1,
+)
+
 width = np.max([len(i) for i in plottable_vars]) * 10
 var_select = pn.widgets.Select(
     name="Data Variable",
@@ -145,7 +189,7 @@ throttle_checkbox = pn.widgets.Checkbox(
 # Shared Download + Metadata feature: the two header buttons plus the panels
 # they reveal (export wired internally). Both panels start hidden.
 data_access = build_data_access(
-    ds,
+    ds_all,
     url=url,
     variables=plottable_vars,
     decoded_time=True,
@@ -159,7 +203,7 @@ gebco_polar_stereo_north_crs = {
     "proj4def": "+proj=stere +lat_0=90 +lat_ts=75 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs +type=crs",
     "origin": [0.0, -1935824.39],
     "bounds": [[-3333793.82, -3368075.98], [3333793.82, 3368075.98]],
-    "resolutions": [16384.0, 8192.0, 4096.0, 2048.0, 1024.0, 512.0, 256.0],
+    "resolutions": [16384.0, 8192.0, 4096.0, 2048.0, 1024.0, 512.0, 256.0, 128.0, 64.0, 32.0],
 }
 
 
@@ -176,39 +220,73 @@ gebco_polar_stereo_north_wms = WMSLayer(
 )
 
 
-# Build a simple line connecting all lat/lon points in the dataset for context.
-locations = [
-    [float(lat), float(lon)]
-    for lat, lon in zip(ds.latitude.values, ds.longitude.values, strict=False)
-]
-line = Polyline(locations=locations, color="green", fill=False)
+def build_line(label: str, index: int) -> Polyline:
+    """Polyline for one trajectory, with its length/duration in the popup."""
+    sub = trajectory_ds(index)
+    locations = track_points(sub)
+    total_length_m = calculate_total_geodetic_length(locations)
+    duration_hours = compute_trajectory_duration(sub) / 3600.0
+    duration_days = duration_hours / 24.0
 
-# print out total length of the trajectory
-total_length_m = calculate_total_geodetic_length(locations)
-total_duration_s = compute_trajectory_duration(ds)
-duration_hours = total_duration_s / 3600.0
-duration_days = duration_hours / 24.0
+    line = Polyline(locations=locations, fill=False)
+    line.popup = HTML(
+        f"""<b>{label}</b><br><b>Total trajectory length:</b> <br>{total_length_m / 1000:.2f} km<br><b>Total trajectory duration:</b> <br>{duration_hours:.2f} hours ({duration_days:.2f} days)."""
+    )
+    return line
 
-line_popup_content = HTML(
-    f"""<b>Total trajectory length:</b> <br>{total_length_m / 1000:.2f} km<br><b>Total trajectory duration:</b> <br>{duration_hours:.2f} hours ({duration_days:.2f} days)."""
-)
-line.popup = line_popup_content
 
-# Create the map and add the trajectory line. Center on the mean location.
+# One line per trajectory; the selected one is highlighted (see style_lines).
+lines = {i: build_line(label, i) for label, i in trajectories.items()}
+
+
+def style_lines(selected: int) -> None:
+    for i, line in lines.items():
+        if i == selected:
+            line.color, line.weight, line.opacity = "green", 4, 1.0
+        else:
+            line.color, line.weight, line.opacity = "gray", 2, 0.6
+
+
+def trajectory_view(index: int):
+    """Map (center, zoom) framing the `index`-th trajectory."""
+    return fit_view(
+        track_points(trajectory_ds(index)),
+        gebco_polar_stereo_north_crs["proj4def"],
+        gebco_polar_stereo_north_crs["resolutions"],
+    )
+
+
+# Create the map, zoomed to the extent of the selected trajectory.
+initial_center, initial_zoom = trajectory_view(first_traj)
 m = Map(
-    center=(
-        float(ds.latitude.mean().values),
-        float(ds.longitude.mean().values),
-    ),
-    zoom=0,
+    center=initial_center,
+    zoom=initial_zoom,
+    max_zoom=len(gebco_polar_stereo_north_crs["resolutions"]) - 1,
     crs=gebco_polar_stereo_north_crs,
     basemap=gebco_polar_stereo_north_wms,
 )
-m.add(line)
+for line in lines.values():
+    m.add(line)
+style_lines(first_traj)
 
 
 # Attach a private attribute to hold the active marker, avoiding globals.
 m._marker = None
+
+
+def on_trajectory_change(event) -> None:
+    """Switch the slider range, highlight and map view to the new trajectory."""
+    times = trajectory_ds(event.new).indexes["time"]
+    # Widen the bounds first so the new value never falls outside them.
+    datetime_slider.param.update(
+        start=min(times[0], datetime_slider.start), end=max(times[-1], datetime_slider.end)
+    )
+    datetime_slider.param.update(value=times[0], start=times[0], end=times[-1])
+    style_lines(event.new)
+    m.center, m.zoom = trajectory_view(event.new)
+
+
+trajectory_select.param.watch(on_trajectory_change, "value")
 
 
 # method to convert integer time index to datetime
@@ -220,15 +298,17 @@ def index_to_datetime(idx: int) -> pn.widgets.DatetimeSlider:
         return ds.indexes["time"][0]
 
 
-def makeplot(variable: str, idx) -> hv.Overlay:
+def makeplot(variable: str, idx, trajectory: int) -> hv.Overlay:
     """Build the Holoviews plot for `variable` at datetime `idx` and update the map.
 
     Parameters
     - variable: name of the data variable in `ds` to plot
     - idx: a datetime-like object that matches entries in `ds.time`
+    - trajectory: index of the trajectory to plot (see `trajectory_ds`)
 
     Returns a Holoviews overlay (curve + vertical line indicating the selected index).
     """
+    ds = trajectory_ds(trajectory)
 
     vline = hv.VLine(idx).opts(color="red", line_width=2.0, responsive=True, min_height=400)
 
@@ -297,8 +377,8 @@ def makeplot(variable: str, idx) -> hv.Overlay:
     indexer = ds.indexes["time"].get_indexer([idx], method="nearest")
     pos = int(indexer[0]) if len(indexer) and indexer[0] >= 0 else 0
 
-    center_lat = float(ds["latitude"].isel(time=pos).values)
-    center_lon = float(ds["longitude"].isel(time=pos).values)
+    center_lat = float(ds[lat_name].isel(time=pos).values)
+    center_lon = float(ds[lon_name].isel(time=pos).values)
     center: tuple[float, float] = (center_lat, center_lon)
 
     # Update the text input with the current center
@@ -326,7 +406,6 @@ def makeplot(variable: str, idx) -> hv.Overlay:
 
         marker.popup = marker_message
         m._marker = marker
-        m.center = center
     except Exception as e:
         index_value.value = f"Marker error: {e}"
 
@@ -348,13 +427,15 @@ get_idx = pn.bind(
 
 
 # Now bind `makeplot` to the variable selector and the resolved index value.
-bound_function = pn.bind(makeplot, variable=var_select, idx=get_idx)
+bound_function = pn.bind(
+    makeplot, variable=var_select, idx=get_idx, trajectory=trajectory_select
+)
 dmap = hv.DynamicMap(bound_function)
 
 
 layout = pn.Row(pn.GridBox(
    pn.Row(
-       var_select, datetime_slider, throttle_checkbox, index_value,
+       trajectory_select, var_select, datetime_slider, throttle_checkbox, index_value,
        data_access.download_button, data_access.metadata_button,
    ),
    pn.Row(dmap, m),
