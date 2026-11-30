@@ -109,14 +109,27 @@ def safe_check_var(ds: xr.Dataset, var: str) -> bool:
         return False
 
 
-def is_empty(ds: xr.Dataset, name: str, *, fill_value: float = _FILL_VALUE) -> bool:
+def is_empty(
+    ds: xr.Dataset,
+    name: str,
+    *,
+    fill_value: float = _FILL_VALUE,
+    station_dim: str | None = None,
+    station_index: int = 0,
+) -> bool:
     """Return ``True`` if *name* contains no finite, non-fill values.
+
+    When *station_dim* is provided and the variable has that dimension, only
+    the slice at *station_index* is fetched — avoids downloading the full 2-D
+    array for large multi-station datasets over OPeNDAP.
 
     Fetches the variable's data — caller is responsible for running this off
     the request thread when the dataset is remote.
     """
     try:
         da = ds[name]
+        if station_dim is not None and station_dim in da.dims:
+            da = da.isel({station_dim: station_index})
         return int(da.where(da != fill_value).count()) == 0
     except Exception as exc:
         print(f"is_empty: cannot inspect {name!r}: {exc}")
@@ -139,20 +152,28 @@ def _referenced_coords(ds: xr.Dataset) -> set[str]:
     return refs
 
 
-def get_plottable_vars(ds: xr.Dataset) -> list[str]:
+def get_plottable_vars(ds: xr.Dataset, *, time_dim: str | None = None) -> list[str]:
     """Return data-variable names in *ds* suitable for x-y plotting.
 
     Combines :func:`is_plottable` (per-variable CF checks) with a dataset-wide
     cross-reference sweep that drops anything another variable already
     declares as one of its coordinates / bounds / ancillary fields.
+
+    When *time_dim* is given (a timeseries featureType), only variables that
+    include *time_dim* in their dimensions are returned.  This prevents
+    station-metadata variables (e.g. ``elevation(station_id)``) from appearing
+    alongside the actual observation variables.
     """
     referenced = _referenced_coords(ds)
-    return [
+    result = [
         name for name in ds.data_vars
         if name not in referenced
         and is_plottable(name, ds[name])
         and safe_check_var(ds, name)
     ]
+    if time_dim is not None:
+        result = [name for name in result if time_dim in ds[name].dims]
+    return result
 
 
 def get_axis_candidates(ds: xr.Dataset, var_name: str) -> list[str]:
