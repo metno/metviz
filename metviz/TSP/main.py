@@ -1,5 +1,5 @@
 """TSP Panel app — interactive plots for timeSeries / profile / timeSeriesProfile
-OPeNDAP datasets.
+OPeNDAP datasets, including multi-station timeseries.
 
 Served as a Panel directory app (``panel serve /TSP``). Two modes:
 
@@ -8,6 +8,12 @@ Served as a Panel directory app (``panel serve /TSP``). Two modes:
   the matching app (``/TSP`` or ``/TRJ``).
 - With a ``url``: load the dataset, build the variable/axis/export widgets and
   render the plot.
+
+For multi-station timeseries (datasets with a station/instance dimension) the
+app adds a station picker (``AutocompleteInput``) and, when per-station lat/lon
+is available, a polar stereographic GEBCO station map below the plot.  Station
+selection uses integer indexing (``isel``) so byte-string IDs never cause a
+``KeyError``.
 
 Generic helpers live in the shared ``common`` package; plotting lives in
 ``common.plotting``; this module wires the widgets and callbacks together.
@@ -33,13 +39,26 @@ import threading
 import time
 
 import holoviews as hv
+import numpy as np
 import panel as pn
 from bokeh.layouts import Spacer, column
 from bokeh.models import Button, Div
 from common.data import load_data
 from common.data_access import build_data_access
+from common.dataprep import datetime_coords
 from common.logging_utils import create_logger
 from common.plotting import plot, plot_quadmesh
+from common.stations import (
+    first_valid_station,
+    select_station,
+    station_latlon,
+)
+from common.stations import (
+    station_dim as _detect_station_dim,
+)
+from common.stations import (
+    station_labels as _station_labels_fn,
+)
 from common.urls import validate_opendap, validate_url
 from common.variables import (
     get_axis_candidates,
@@ -52,6 +71,18 @@ from starlette.templating import Jinja2Templates
 
 pn.param.ParamMethod.loading_indicator = True
 hv.extension("bokeh")
+pn.extension(
+    "ipywidgets",
+    js_files={"drag_splitter": "/assets/drag_splitter.js"},
+)
+
+# On viewports >= 800 px tall the page should not scroll — the content is
+# designed to fit within that height.  Below 800 px a scrollbar is acceptable.
+pn.config.raw_css.append("""
+@media (min-height: 800px) {
+  body { overflow-y: hidden; }
+}
+""")
 
 logger = create_logger(__name__)
 logger.info("Starting the application...")
@@ -89,9 +120,11 @@ def _fit_plot(widget):
 def _replot() -> None:
     """Rebuild the main plot from the current widget state."""
     with pn.param.set_values(main_app, loading=True):
-        plot_container[-2] = _fit_plot(plot(
+        # plot_col[0] always holds the holoviews widget; replacing it here
+        # keeps the station map tabs (plot_pane's other child) untouched.
+        plot_col[0] = _fit_plot(plot(
             var=_selected_var_name(),
-            ds=ds,
+            ds=_state["ds_view"],
             dimension=dimension_group.value,
             title=variables_selector.value,
             frequency=frequency_selector.value,
@@ -106,7 +139,7 @@ def _refresh_quadmesh() -> None:
     """Replace the QuadMesh plot with one for the current variable."""
     if quadmesh_plot:
         quadmesh_plot.pop(-1)
-    quadmesh_plot.insert(-1, plot_quadmesh(_selected_var_name()[0], ds))
+    quadmesh_plot.insert(-1, plot_quadmesh(_selected_var_name()[0], _state["ds_view"]))
 
 
 def on_var_select(event) -> None:
@@ -114,7 +147,7 @@ def on_var_select(event) -> None:
     selected = _selected_var_name()
     if not selected:
         return
-    options = sort_axis_candidates(ds, get_axis_candidates(ds, selected[0]))
+    options = sort_axis_candidates(_state["ds_view"], get_axis_candidates(_state["ds_view"], selected[0]))
     dimension_group.options = options or ["obs"]
     dimension_group.value = dimension_group.options[0]
 
@@ -206,9 +239,43 @@ else:
     frequency_selector.param.watch(on_frequency_select, parameter_names=["value"])
 
     if ds is not None:
-        # Map internal variable name -> display label ("long_name [name]").
-        plottable_vars = get_plottable_vars(ds)
+        # -----------------------------------------------------------------
+        # Multi-station detection
+        # -----------------------------------------------------------------
+        station_dim_name = _detect_station_dim(ds)
+        multi_station = (
+            station_dim_name is not None
+            and ds.sizes.get(station_dim_name, 0) > 1
+        )
+        # Always select a station slice for datasets with a station dim (even
+        # single-station ones) so variables are 1-D along time, not 2-D.
+        has_station_dim = station_dim_name is not None
+
+        # Discover the time dimension name for `time_dim` filtering.
+        _time_coords = datetime_coords(ds)
+        _time_dim = _time_coords[0] if _time_coords else None
+
+        if has_station_dim:
+            stn_labels = _station_labels_fn(ds, station_dim_name)
+            stn_label_to_idx: dict[str, int] = {lbl: i for i, lbl in enumerate(stn_labels)}
+            # Only offer variables that vary along the time dimension so station
+            # metadata arrays (e.g. elevation(station_id)) are not in the picker.
+            plottable_vars = get_plottable_vars(ds, time_dim=_time_dim)
+            initial_stn_idx = first_valid_station(ds, station_dim_name, plottable_vars)
+            ds_view = select_station(ds, station_dim_name, initial_stn_idx)
+        else:
+            stn_labels = []
+            stn_label_to_idx = {}
+            plottable_vars = get_plottable_vars(ds)
+            initial_stn_idx = 0
+            ds_view = ds
+
+        # Mutable dict so closures (_replot etc.) always see the current view.
+        _state: dict = {"ds_view": ds_view, "station_idx": initial_stn_idx}
+
         logger.info(f"Identified plottable variables: {plottable_vars}")
+
+        # Map internal variable name -> display label ("long_name [name]").
         mapping_var_names = {
             name: f"{ds[name].attrs['long_name']} [{name}]" if "long_name" in ds[name].attrs else name
             for name in plottable_vars
@@ -217,9 +284,14 @@ else:
         variables_selector = pn.widgets.Select(options=list(mapping_var_names.values()), name="Data Variable")
         initial_var = _selected_var_name()
 
-        axis_options = sort_axis_candidates(ds, get_axis_candidates(ds, initial_var[0])) if initial_var else []
+        axis_options = (
+            sort_axis_candidates(_state["ds_view"], get_axis_candidates(_state["ds_view"], initial_var[0]))
+            if initial_var else []
+        )
         dimension_group = pn.widgets.RadioBoxGroup(name="Dimension", options=axis_options or ["obs"], inline=False)
         dimension_group.value = dimension_group.options[0]
+        # Hide the dimension selector for multi-station timeseries: x is always time.
+        dimension_group.visible = not has_station_dim
 
         if featureType == "timeseriesprofile":
             quadmesh_checkbox = pn.widgets.Checkbox(name="Quadmesh", value=False)
@@ -270,6 +342,8 @@ else:
         # Background scan: read each variable off the request thread and stream
         # results back via `doc.add_next_tick_callback`, which is the only safe
         # way to mutate widget state from a thread on Bokeh's IOLoop.
+        # For multi-station datasets, probe only the initially selected station to
+        # avoid downloading the full 2-D array for every variable.
         _doc = pn.state.curdoc
 
         def _scan_worker(doc=_doc) -> None:
@@ -278,7 +352,12 @@ else:
             empties: list[str] = []
             for name in plottable_vars:
                 try:
-                    verdict = is_empty(ds, name)
+                    verdict = is_empty(
+                        ds,
+                        name,
+                        station_dim=station_dim_name,
+                        station_index=_state["station_idx"],
+                    )
                 except Exception as exc:
                     logger.warning(f"is_empty({name!r}) failed: {exc}")
                     verdict = False
@@ -297,14 +376,150 @@ else:
         # Resampling only applies to monotonic time series.
         frequency_selector.visible = featureType == "timeseries" and bool(monotonic)
 
-        # Shared Download + Metadata feature: the two header buttons plus the
-        # panels they reveal, with the export call wired internally.
+        # -----------------------------------------------------------------
+        # Station picker (multi-station datasets only)
+        # -----------------------------------------------------------------
+        if multi_station:
+            station_picker = pn.widgets.AutocompleteInput(
+                name="Station",
+                options=stn_labels,
+                value=stn_labels[initial_stn_idx],
+                min_characters=0,
+                case_sensitive=False,
+                width=300,
+            )
+
+            def on_station_change(event) -> None:
+                idx = stn_label_to_idx.get(event.new)
+                if idx is None:
+                    return
+                _state["station_idx"] = idx
+                _state["ds_view"] = select_station(ds, station_dim_name, idx)
+                _replot()
+                logger.info(f"station selected: {event.new!r} (index {idx})")
+
+            station_picker.param.watch(on_station_change, parameter_names=["value"])
+        else:
+            station_picker = None
+
+        # -----------------------------------------------------------------
+        # Station map (multi-station + lat/lon available)
+        # -----------------------------------------------------------------
+        station_map_pane = None
+        if multi_station:
+            latlons = station_latlon(ds, station_dim_name)
+            if latlons is not None:
+                valid_positions = [
+                    [la, lo] for la, lo in latlons
+                    if np.isfinite(la) and np.isfinite(lo)
+                ]
+                if valid_positions:
+                    try:
+                        from common.polarmap import (
+                            GEBCO_POLAR_STEREO_NORTH_CRS,
+                            gebco_north_wms_layer,
+                            mercator_fit_view,
+                        )
+                        from common.trajectory import fit_view
+                        from ipyleaflet import GeoJSON, Map, basemaps  # noqa: PLC0415
+
+                        # Build a GeoJSON FeatureCollection once — shared between both
+                        # map layers (each map needs its own GeoJSON layer instance).
+                        _features = [
+                            {
+                                "type": "Feature",
+                                "geometry": {
+                                    "type": "Point",
+                                    "coordinates": [float(lo), float(la)],
+                                },
+                                "properties": {
+                                    "station_index": i,
+                                    "label": stn_labels[i],
+                                },
+                            }
+                            for i, (la, lo) in enumerate(latlons)
+                            if np.isfinite(la) and np.isfinite(lo)
+                        ]
+                        _geojson_data = {"type": "FeatureCollection", "features": _features}
+                        _point_style = {
+                            "radius": 4, "color": "#3388ff", "fillOpacity": 0.7, "weight": 1,
+                        }
+                        _hover_style = {"radius": 6, "color": "#ff4400", "fillOpacity": 1.0}
+
+                        def _on_station_dot_click(feature, **kwargs) -> None:
+                            idx = feature["properties"]["station_index"]
+                            if station_picker is not None and idx < len(stn_labels):
+                                station_picker.value = stn_labels[idx]
+
+                        # --- Mercator map (OSM basemap) — shown by default ---
+                        merc_center, merc_zoom = mercator_fit_view(valid_positions)
+                        merc_layer = GeoJSON(
+                            data=_geojson_data,
+                            point_style=_point_style,
+                            hover_style=_hover_style,
+                            name="stations",
+                        )
+                        merc_layer.on_click(_on_station_dot_click)
+                        merc_map = Map(
+                            center=merc_center,
+                            zoom=merc_zoom,
+                            basemap=basemaps.OpenStreetMap.Mapnik,
+                        )
+                        merc_map.add(merc_layer)
+                        merc_map.layout.width = "100%"
+                        # Reserve ~44 px for the pn.Tabs header so the map column's
+                        # total height equals PLOT_HEIGHT and the row doesn't overflow.
+                        merc_map.layout.height = f"{PLOT_HEIGHT - 44}px"
+                        merc_map.layout.overflow = "hidden"
+
+                        # --- Polar stereographic map (GEBCO) ---
+                        polar_center_zoom = fit_view(
+                            valid_positions,
+                            GEBCO_POLAR_STEREO_NORTH_CRS["proj4def"],
+                            GEBCO_POLAR_STEREO_NORTH_CRS["resolutions"],
+                        )
+                        polar_center, polar_zoom = (
+                            polar_center_zoom if polar_center_zoom else ((90.0, 0.0), 0)
+                        )
+                        polar_layer = GeoJSON(
+                            data=_geojson_data,
+                            point_style=_point_style,
+                            hover_style=_hover_style,
+                            name="stations",
+                        )
+                        polar_layer.on_click(_on_station_dot_click)
+                        polar_map = Map(
+                            center=polar_center,
+                            zoom=polar_zoom,
+                            max_zoom=len(GEBCO_POLAR_STEREO_NORTH_CRS["resolutions"]) - 1,
+                            crs=GEBCO_POLAR_STEREO_NORTH_CRS,
+                            basemap=gebco_north_wms_layer(),
+                        )
+                        polar_map.add(polar_layer)
+                        polar_map.layout.width = "100%"
+                        polar_map.layout.height = f"{PLOT_HEIGHT - 44}px"
+                        polar_map.layout.overflow = "hidden"
+
+                        station_map_pane = pn.Tabs(
+                            ("Mercator", merc_map),
+                            ("Polar", polar_map),
+                            dynamic=False,
+                            sizing_mode="stretch_width",
+                        )
+                    except Exception as exc:
+                        logger.warning(f"station map unavailable: {exc}")
+
+        # -----------------------------------------------------------------
+        # Shared Download + Metadata feature
+        # -----------------------------------------------------------------
         data_access = build_data_access(
             ds,
             url=url,
             variables=mapping_var_names,
             decoded_time=decoded_time,
             loading_target=lambda: main_app,
+            station_dim=station_dim_name,
+            station_index_getter=lambda: _state["station_idx"],
         )
 
         variables_selector.param.watch(on_var_select, parameter_names=["value"])
@@ -318,27 +533,68 @@ else:
         # container supplies a definite one.
         quadmesh_plot = pn.Row(sizing_mode="stretch_width", height=500)
         quadmesh_plot.visible = False
-        # Layout notes:
-        # - The header is a wrapping FlexBox: when the plot column narrows
-        #   (small window, or the Download/Metadata panel opens beside it) the
-        #   controls flow onto a new line instead of overflowing into the panel.
-        # - The plot column stretches in width only. `scale_both` kept the
-        #   aspect ratio, so any width change (e.g. opening the metadata panel)
-        #   also resized the plot vertically; see `_fit_plot`.
-        plot_container = pn.Column(
-            pn.FlexBox(
-                variables_selector,
-                pn.Row(Div(text='<font size="2" color="darkslategray">Dimension</font>'), dimension_group),
-                frequency_selector,
-                pn.Column(invert_yaxis_checkbox, swap_axes_checkbox, hide_empty_checkbox),
-                pn.Column(data_access.download_button, data_access.metadata_button),
-                flex_wrap="wrap",
+
+        # -----------------------------------------------------------------
+        # Layout
+        # -----------------------------------------------------------------
+        # The header is a wrapping FlexBox: when the plot column narrows
+        # (small window, or the Download/Metadata panel opens beside it) the
+        # controls flow onto a new line instead of overflowing into the panel.
+        header_items = []
+        if station_picker is not None:
+            header_items.append(station_picker)
+        header_items.extend([
+            variables_selector,
+            pn.Row(Div(text='<font size="2" color="darkslategray">Dimension</font>'), dimension_group),
+            frequency_selector,
+            pn.Column(invert_yaxis_checkbox, swap_axes_checkbox, hide_empty_checkbox),
+            pn.Column(data_access.download_button, data_access.metadata_button),
+        ])
+
+        # plot_col holds the holoviews widget at index 0; _replot() replaces
+        # that slot so only the chart refreshes, never the adjacent map tabs.
+        # With a station map, plot_col and map_col each take half the page width
+        # (flex: 1 1 0%). The drag_splitter.js file (loaded via pn.extension
+        # js_files above) wires the .pn-col-splitter element for mouse resize.
+        plot_col = pn.Column(
+            _fit_plot(plot(
+                initial_var, _state["ds_view"], dimension_group.value,
+                title=variables_selector.value,
+                frequency=frequency_selector.value,
+                monotonic=monotonic, featureType=featureType,
+            )),
+            sizing_mode="stretch_width",
+            styles={"flex": "1 1 0%", "min-width": "200px"},
+        )
+
+        if station_map_pane is not None:
+            _drag = pn.Spacer(
+                width=6,
+                height=PLOT_HEIGHT,
+                css_classes=["pn-col-splitter"],
+                styles={
+                    "cursor": "col-resize",
+                    "background": "#d0d0d0",
+                    "border-left": "1px solid #bbb",
+                    "border-right": "1px solid #bbb",
+                    "flex-shrink": "0",
+                    "transition": "background 0.15s",
+                },
+            )
+            map_col = pn.Column(
+                station_map_pane,
                 sizing_mode="stretch_width",
-            ),
+                styles={"flex": "1 1 0%", "min-width": "200px"},
+            )
+            plot_pane = pn.Row(plot_col, _drag, map_col, sizing_mode="stretch_width")
+        else:
+            plot_pane = plot_col
+
+        plot_container = pn.Column(
+            pn.FlexBox(*header_items, flex_wrap="wrap", sizing_mode="stretch_width"),
             quadmesh_checkbox,
             quadmesh_plot,
-            _fit_plot(plot(initial_var, ds, dimension_group.value, title=variables_selector.value,
-                           frequency=frequency_selector.value, monotonic=monotonic, featureType=featureType)),
+            plot_pane,
             Spacer(height=10),
             sizing_mode="stretch_width",
             min_width=400,
