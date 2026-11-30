@@ -49,6 +49,9 @@ def detect_feature_type(ds: xr.Dataset) -> str | None:
     1. The global ``featureType`` attribute (CF-convention DSG datasets).
     2. The ``cdm_data_type`` attribute on the first coordinate's variable
        (some THREDDS/ERDDAP datasets expose it there instead).
+    3. Structural inference: ``'timeseries'`` when both a datetime coordinate
+       and a station/instance dimension are present (covers datasets that carry
+       no explicit featureType, such as many CanSWE-style files).
     """
     feature_type = ds.attrs.get("featureType")
     if feature_type:
@@ -59,7 +62,10 @@ def detect_feature_type(ds: xr.Dataset) -> str | None:
         cdm = ds[first_coord].attrs.get("cdm_data_type")
         if cdm:
             return str(cdm).lower()
-    return None
+
+    # Lazy import avoids a circular dependency at module load time.
+    from .stations import infer_feature_type  # noqa: PLC0415
+    return infer_feature_type(ds)
 
 
 @lru_cache(maxsize=512)

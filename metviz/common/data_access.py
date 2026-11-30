@@ -66,6 +66,8 @@ def build_data_access(
     variables: list[str] | dict | None = None,
     decoded_time: bool = True,
     loading_target=None,
+    station_dim: str | None = None,
+    station_index_getter=None,
 ) -> DataAccessPanel:
     """Build the wired Download + Metadata feature for *ds* served from *url*.
 
@@ -146,6 +148,8 @@ def build_data_access(
             frequency_select=frequency_select,
             event_log=event_log,
             loading_target=loading_target,
+            station_dim=station_dim,
+            station_index_getter=station_index_getter,
         )
     )
 
@@ -176,6 +180,8 @@ def _request_download(
     frequency_select,
     event_log: Div,
     loading_target,
+    station_dim: str | None = None,
+    station_index_getter=None,
 ) -> None:
     """Assemble the export spec from the panel widgets and request a link."""
     target = loading_target() if callable(loading_target) else loading_target
@@ -199,6 +205,11 @@ def _request_download(
             "resampling_frequency": frequency if is_resampled else "raw",
             "output_format": _FORMAT_MAPPING.get(format_select.value, "nc"),
         }
+        if station_dim:
+            spec["station_dim"] = station_dim
+            spec["station_index"] = (
+                station_index_getter() if callable(station_index_getter) else 0
+            )
 
         try:
             link = get_download_link(json.dumps(spec))

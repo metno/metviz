@@ -80,6 +80,13 @@ def process_data(config: dict) -> bool:
         if ds is None:
             raise RuntimeError(f"could not open dataset: {config['url']}")
 
+        # For multi-station timeseries, select the requested station first so
+        # the export contains only that station's data, matching what the user saw.
+        station_dim = config.get("station_dim")
+        station_index = config.get("station_index")
+        if station_dim and station_index is not None and station_dim in ds.dims:
+            ds = ds.isel({station_dim: int(station_index)})
+
         # Select requested variables (fall back to the whole dataset). Keep only
         # those actually present so a stale/renamed name fails loudly, not silently.
         if variables:
