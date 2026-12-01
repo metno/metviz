@@ -31,3 +31,5 @@ venv/
 .ruff_cache/
 # Celery beat schedule (runtime artifact written into the bind-mounted app dir)
 ncapp/app/celerybeat-schedule.db
+# agent-session-kit: the planning files live in their own repo, linked here
+PLANNING
