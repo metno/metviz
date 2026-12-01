@@ -1,0 +1,33 @@
+# agent-session-kit: what the kit's files in this repository were rendered from.
+# The kit's bin/install.py writes this file on every install and update, and --update reads it: the
+# commit is what the files are compared with, the answers are the kit.config they were filled from.
+# It travels with git, so any machine with a clone of the kit can run the update. Not edited by hand.
+KIT_COMMIT=668096f320591a6775d806e3e671496cf792dded
+SETUP_DATE=2026-12-01
+# The answers (kit.config) the files were filled from.
+PROJECT=metviz
+PROJECT_TITLE=MetViz
+GH_REPO=metno/metviz
+DEFAULT_BRANCH=main
+MEMORY_REPO=epifanio/metviz-memory
+MEMORY_CLONE=~/dev/metviz-memory
+PLANNING_HOME=separate
+PLANNING_REPO=epifanio/metviz-memory
+PLANNING_CLONE=~/dev/metviz-memory
+OWNER=the owner
+MAINTAINERS=epifanio
+PROD_APPROVERS=epifanio
+COMMIT_IDENTITY=yes
+AUTHOR_NAME=epifanio
+AUTHOR_EMAIL=epiesasha@me.com
+ALLOWED_EMAILS=
+MERGE_POLICY=session
+DOCS_PATHS=PLANNING/
+CI=github
+DEPLOYS=yes
+MACHINES=metviz-host
+CLOUD=yes
+DOCS_CHECK=none
+MODE=project
+BRANCH_PREFIX=claude/
+PR_TITLE=[{session}] {title}
