@@ -6,6 +6,8 @@ services:
     ports:
       - "7000:7000"
     environment:
+      # Dev convenience; must stay unset in production.
+      PANEL_AUTORELOAD: '1'
       # BOKEH_ALLOW_WS_ORIGIN: '*'
       PORT: '7000'
       LOG_LEVEL: 'debug'
@@ -56,6 +58,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      # Dev convenience; must stay unset in production.
+      TEMPLATE_AUTO_RELOAD: '1'
       TSPLOT_DOWNLOAD: '/data/Download'
       DOWNLOAD_SIGNING_KEY: 'change-me-in-production'
       PROCESS_DATA_SECRET: 'dev-process-data-secret'

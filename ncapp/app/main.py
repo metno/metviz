@@ -74,7 +74,19 @@ app = FastAPI(
 )
 # Anchored to this file, not the process CWD: a relative "templates" only
 # resolved because the container happens to set working_dir=/app.
+# Templates are cached at import unless TEMPLATE_AUTO_RELOAD is set.
+#
+# Production serves straight out of a git checkout, so with auto-reload on,
+# Jinja picks up a branch switch or a pull on the very next render while the
+# Python modules stay as they were — and a template calling something its
+# module does not yet define takes the site down with no deploy step. Caching
+# makes the working tree inert until the container is recreated.
+TEMPLATE_AUTO_RELOAD = os.environ.get("TEMPLATE_AUTO_RELOAD", "").lower() in ("1", "true", "yes")
+
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
+# Set on the Environment rather than passed in: Starlette's Jinja2Templates
+# does not take auto_reload, and its signature differs across versions.
+templates.env.auto_reload = TEMPLATE_AUTO_RELOAD
 templates.env.globals.update(branding.template_globals())
 
 # Public embedding API: allow any origin. Credentials are intentionally
