@@ -94,7 +94,7 @@ def _resolved_addresses(host: str) -> tuple[ipaddress.IPv4Address | ipaddress.IP
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror as exc:
-        raise DatasetURLNotAllowed(f"dataset host does not resolve: {host}") from exc
+        raise DatasetURLNotAllowed(f"host does not resolve: {host}") from exc
     return tuple({ipaddress.ip_address(info[4][0]) for info in infos})
 
 
@@ -110,8 +110,11 @@ def _host_allowed(host: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
-def validate_dataset_url(url: str) -> str:
-    """Return *url* stripped, if it is a usable public http(s) dataset source.
+def validate_dataset_url(url: str, *, label: str = "dataset") -> str:
+    """Return *url* stripped, if it is a usable public http(s) source.
+
+    *label* only names the thing in error messages, so a CSW or WMS endpoint
+    reads correctly in the UI rather than being reported as a "dataset".
 
     Guards every server-side fetch. Without it the value reaches
     ``xr.open_dataset``, which also opens local filesystem paths and any host
@@ -130,24 +133,24 @@ def validate_dataset_url(url: str) -> str:
     text = str(url).strip()
     parsed = urlparse(text)
     if parsed.scheme not in ("http", "https"):
-        raise DatasetURLNotAllowed(f"dataset URL must use http or https, got {parsed.scheme or 'no'} scheme")
+        raise DatasetURLNotAllowed(f"{label} URL must use http or https, got {parsed.scheme or 'no'} scheme")
 
     # .hostname, not .netloc: it discards userinfo, so a URL like
     # "https://thredds.met.no@attacker.example/x" is judged on attacker.example.
     host = (parsed.hostname or "").lower()
     if not host:
-        raise DatasetURLNotAllowed("dataset URL has no host")
+        raise DatasetURLNotAllowed(f"{label} URL has no host")
 
     patterns = allowed_dataset_hosts()
     if patterns and not _host_allowed(host, patterns):
-        raise DatasetURLNotAllowed(f"dataset host is not allowed: {host}")
+        raise DatasetURLNotAllowed(f"{label} host is not allowed: {host}")
 
     blocked = blocked_dataset_networks()
     if blocked:
         for address in _resolved_addresses(host):
             for net in blocked:
                 if address.version == net.version and address in net:
-                    raise DatasetURLNotAllowed(f"dataset host resolves to a blocked address: {host} -> {address}")
+                    raise DatasetURLNotAllowed(f"{label} host resolves to a blocked address: {host} -> {address}")
     return text
 
 

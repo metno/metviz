@@ -15,6 +15,7 @@
 
 from types import SimpleNamespace
 
+import pytest
 from common.wms import WmsLoader, list_layers, wms_base_url
 from ipyleaflet import projections
 
@@ -154,3 +155,20 @@ def test_wmsloader_add_selected_adds_layer_with_crs():
     assert len(added) == 1
     assert added[0].layers == "temp"
     assert added[0].crs == projections.EPSG3857
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1/wms",
+        "http://10.242.1.5/wms",  # met internal
+        "http://169.254.169.254/wms",  # cloud metadata
+        "file:///etc/passwd",
+    ],
+)
+def test_list_layers_rejects_internal_endpoint(url):
+    """The WMS URL is user-typed, so it must not reach internal services."""
+    from common.urls import DatasetURLNotAllowed
+
+    with pytest.raises(DatasetURLNotAllowed):
+        list_layers(url)
