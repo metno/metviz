@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+import branding
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.templating import Jinja2Templates
@@ -63,6 +64,7 @@ def _require_api_key(x_api_key: str = Header(..., alias="X-Api-Key")) -> None:
 
 _TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "templates")
 templates = Jinja2Templates(directory=_TEMPLATE_DIR)
+templates.env.globals.update(branding.template_globals())
 
 # Content type by output extension, so the browser/OS recognises the file
 # instead of treating every download as an opaque octet-stream.

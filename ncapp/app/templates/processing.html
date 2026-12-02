@@ -1,3 +1,4 @@
+{% import "_brand.html" as brand %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5,19 +6,44 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Auto-refresh: the file isn't ready yet; reload until the worker finishes. -->
     <meta http-equiv="refresh" content="5">
-    <title>Preparing your download…</title>
+    <title>Preparing your download — {{ brand_product }}</title>
     <style>
-        body { margin: 40px; font-family: sans-serif; color: #222; }
-        .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #ccc;
-                   border-top-color: #555; border-radius: 50%; animation: spin 0.8s linear infinite;
-                   vertical-align: middle; margin-right: 8px; }
+        {{ brand.styles() }}
+        .heading { display: flex; align-items: center; gap: .6rem; }
+        .spinner {
+            flex: none;
+            width: 16px; height: 16px;
+            border: 2px solid var(--line-color);
+            border-top-color: var(--header-background);
+            border-radius: 50%;
+            animation: spin .8s linear infinite;
+        }
+        @media (prefers-color-scheme: dark) { .spinner { border-top-color: var(--link-color); } }
+        @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
         @keyframes spin { to { transform: rotate(360deg); } }
+        .file {
+            margin: 1.1rem 0 0;
+            padding: .7rem .85rem;
+            border: 1px solid var(--line-color);
+            border-radius: 8px;
+            background: var(--background-color);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: .82rem;
+            color: var(--muted-color);
+            overflow-wrap: anywhere;
+        }
     </style>
 </head>
 <body>
-    <h1><span class="spinner"></span>Preparing your download…</h1>
-    <p>Your export is still being generated. This page refreshes automatically; the
-       download link and its countdown will appear here as soon as the file is ready.</p>
-    {% if filename %}<p><small>File: {{ filename }}</small></p>{% endif %}
+    {{ brand.header() }}
+    <div class="wrap">
+        <main class="card">
+            <h1 class="heading"><span class="spinner"></span>Preparing your download…</h1>
+            <p>Your export is still being generated. This page refreshes on its own — the
+               download link and its countdown appear here as soon as the file is ready.</p>
+            {% if filename %}<div class="file">{{ filename }}</div>{% endif %}
+        </main>
+    </div>
+    {{ brand.footer() }}
 </body>
 </html>

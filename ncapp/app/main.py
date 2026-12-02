@@ -33,6 +33,7 @@ sys.path.append("/app")
 
 from contextlib import asynccontextmanager
 
+import branding
 import download_api
 import uvicorn
 from bokeh.embed import server_document
@@ -74,6 +75,7 @@ app = FastAPI(
 # Anchored to this file, not the process CWD: a relative "templates" only
 # resolved because the container happens to set working_dir=/app.
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
+templates.env.globals.update(branding.template_globals())
 
 # Public embedding API: allow any origin. Credentials are intentionally
 # disabled — a wildcard origin with credentials is rejected by browsers and is

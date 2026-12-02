@@ -441,3 +441,34 @@ def test_invalid_token_is_not_found(tmp_path, monkeypatch):
     resp = TestClient(main.app).get("/results/whatever")
     assert resp.status_code == 404
     assert "not valid" in resp.text.lower()
+
+
+def test_branding_degrades_without_the_logo_asset(monkeypatch, tmp_path):
+    """A deployment without /assets must still render, just type-only.
+
+    Patches the module attribute rather than reloading, so the real logo is
+    not left unloaded for the rest of the session.
+    """
+    import branding
+
+    monkeypatch.setattr(branding, "_ASSETS_DIR", tmp_path / "absent")
+    assert branding._logo_data_uri() is None
+
+    monkeypatch.setattr(branding, "LOGO_DATA_URI", None)
+    globals_ = branding.template_globals()
+    assert globals_["brand_logo"] is None
+    # The licence details never depend on the asset.
+    assert globals_["brand_license"] == "GNU GPL v3.0"
+    assert globals_["brand_source_url"] == "https://github.com/metno/metviz"
+
+
+def test_pages_carry_licence_copyright_and_source(tmp_path, monkeypatch):
+    """Every served page advertises the licence, copyright and repository."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import main
+    from fastapi.testclient import TestClient
+
+    page = TestClient(main.app).get("/no-such-path", headers={"Accept": "text/html"})
+    assert page.status_code == 404
+    for expected in ("Arctic Data Centre", "MET Norway", "GNU GPL v3.0", "Copyright", "github.com/metno/metviz"):
+        assert expected in page.text, expected
