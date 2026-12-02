@@ -35,6 +35,8 @@ def get_download_link(data: str) -> str:
     """
     processing_endpoint = os.environ["PROCESSING_ENDPOINT"]
     download_endpoint = os.environ["DOWNLOAD_ENDPOINT"]
-    response = requests.post(f"{processing_endpoint}/process_data", data=data)
+    secret = os.environ.get("PROCESS_DATA_SECRET", "")
+    headers = {"X-Api-Key": secret} if secret else {}
+    response = requests.post(f"{processing_endpoint}/process_data", data=data, headers=headers)
     token = response.json()["download_token"]
     return f"{download_endpoint}/results/{token}"

@@ -36,6 +36,8 @@ from __future__ import annotations
 import numpy as np
 import xarray as xr
 
+from .urls import DatasetURLNotAllowed, validate_dataset_url
+
 # CF/NetCDF "no data" fill value used by many of the OPeNDAP datasets we serve.
 # Masked to NaN before both plotting and export so neither shows the sentinel.
 FILL_VALUE = 9.96921e36
@@ -120,6 +122,13 @@ def open_decoded(url: str) -> tuple[xr.Dataset | None, bool, Exception | None]:
     ds: xr.Dataset | None = None
     decoded_time = False
     error: Exception | None = None
+
+    # Single chokepoint for every server-side fetch: the Panel apps and the
+    # export worker all arrive here, so the allowlist is enforced once.
+    try:
+        url = validate_dataset_url(url)
+    except DatasetURLNotAllowed as exc:
+        return None, False, exc
 
     try:
         ds = xr.open_dataset(str(url).strip())

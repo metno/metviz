@@ -17,10 +17,138 @@
 
 from __future__ import annotations
 
+import ipaddress
+import os
+import socket
 from functools import lru_cache
+from urllib.parse import urlparse
 
 import xarray as xr
 from pydantic import AnyHttpUrl, BaseModel, ValidationError
+
+# Optional host allowlist. Empty by default: datasets are harvested from
+# external catalogues, so any public OPeNDAP host must work. Set
+# OPENDAP_ALLOWED_HOSTS to pin to specific hosts ("thredds.met.no" or
+# "*.met.no", which also matches met.no itself).
+_DEFAULT_ALLOWED_DATASET_HOSTS = ""
+
+# Destinations a dataset URL must never resolve to. Because any public host is
+# allowed, this denylist — not the allowlist — is what stops a URL being used to
+# reach services that are only reachable from the server.
+_DEFAULT_BLOCKED_NETWORKS = ",".join(
+    (
+        "127.0.0.0/8",  # loopback
+        "::1/128",
+        "0.0.0.0/8",  # "this network"
+        "169.254.0.0/16",  # link-local, incl. 169.254.169.254 cloud metadata
+        "fe80::/10",
+        "10.0.0.0/8",  # RFC1918 (covers met's 10.242.0.0/15)
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "fc00::/7",  # IPv6 unique-local
+        "100.64.0.0/10",  # CGNAT
+        # met's own 157.249.0.0/16 is deliberately NOT blocked: thredds.met.no
+        # lives there, so blocking it would reject the primary data source. It
+        # is public address space, reachable from the internet regardless, so a
+        # URL pointing into it gains an attacker nothing they did not have.
+    )
+)
+
+
+class DatasetURLNotAllowed(ValueError):
+    """Raised when a dataset URL is not an allowed http(s) source."""
+
+
+def allowed_dataset_hosts() -> tuple[str, ...]:
+    """Return the configured dataset-host allowlist, lowercased (may be empty)."""
+    raw = os.environ.get("OPENDAP_ALLOWED_HOSTS", _DEFAULT_ALLOWED_DATASET_HOSTS)
+    return tuple(part.strip().lower() for part in raw.split(",") if part.strip())
+
+
+def blocked_dataset_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Return the networks a dataset URL must not resolve into."""
+    # Blank falls back to the default rather than disabling the check: an empty
+    # env var is far more likely to be a deployment slip than a decision.
+    # Disabling it takes the explicit value "none".
+    raw = os.environ.get("OPENDAP_BLOCKED_NETWORKS", "").strip() or _DEFAULT_BLOCKED_NETWORKS
+    if raw.strip().lower() == "none":
+        return ()
+    nets = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+def _resolved_addresses(host: str) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
+    """Return every address *host* resolves to, or the literal if it is an IP."""
+    try:
+        return (ipaddress.ip_address(host),)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise DatasetURLNotAllowed(f"dataset host does not resolve: {host}") from exc
+    return tuple({ipaddress.ip_address(info[4][0]) for info in infos})
+
+
+def _host_allowed(host: str, patterns: tuple[str, ...]) -> bool:
+    for pattern in patterns:
+        if pattern == "*":
+            return True
+        if pattern.startswith("*."):
+            if host == pattern[2:] or host.endswith(pattern[1:]):
+                return True
+        elif host == pattern:
+            return True
+    return False
+
+
+def validate_dataset_url(url: str) -> str:
+    """Return *url* stripped, if it is a usable public http(s) dataset source.
+
+    Guards every server-side fetch. Without it the value reaches
+    ``xr.open_dataset``, which also opens local filesystem paths and any host
+    reachable from the server, so an unvalidated URL is a file-read and
+    internal-network primitive rather than just a bad dataset reference.
+
+    Any public host is accepted, since datasets are harvested from external
+    catalogues. What is rejected is a non-http(s) scheme and a host that
+    resolves into :data:`_DEFAULT_BLOCKED_NETWORKS`.
+
+    Two limits worth knowing. The address is checked before the fetch, not
+    pinned for it, so an attacker controlling DNS could rebind in between. And
+    only the first hop is checked: the DAP client will still follow an HTTP
+    redirect to a blocked address.
+    """
+    text = str(url).strip()
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https"):
+        raise DatasetURLNotAllowed(f"dataset URL must use http or https, got {parsed.scheme or 'no'} scheme")
+
+    # .hostname, not .netloc: it discards userinfo, so a URL like
+    # "https://thredds.met.no@attacker.example/x" is judged on attacker.example.
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise DatasetURLNotAllowed("dataset URL has no host")
+
+    patterns = allowed_dataset_hosts()
+    if patterns and not _host_allowed(host, patterns):
+        raise DatasetURLNotAllowed(f"dataset host is not allowed: {host}")
+
+    blocked = blocked_dataset_networks()
+    if blocked:
+        for address in _resolved_addresses(host):
+            for net in blocked:
+                if address.version == net.version and address in net:
+                    raise DatasetURLNotAllowed(f"dataset host resolves to a blocked address: {host} -> {address}")
+    return text
 
 
 class ModelURL(BaseModel):

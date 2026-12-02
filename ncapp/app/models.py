@@ -24,20 +24,39 @@ build a ``/results/{download_token}`` link.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from common.urls import DatasetURLNotAllowed, validate_dataset_url
+from pydantic import BaseModel, Field, field_validator
 
 
 class DatasetConfig(BaseModel):
     """Export selection produced by the TSP download widget."""
 
     url: str = Field("", description="OPeNDAP URL of the source dataset")
+
+    @field_validator("url")
+    @classmethod
+    def _url_must_be_allowed(cls, v: str) -> str:
+        """Reject disallowed sources here so the caller gets 422, not a dead task.
+
+        The worker re-checks via ``dataprep.open_decoded``; this is the fast path.
+        """
+        if not v:
+            return v
+        try:
+            return validate_dataset_url(v)
+        except DatasetURLNotAllowed as exc:
+            raise ValueError(str(exc)) from exc
     variables: list[str] = Field(default_factory=list, description="Variables to export")
     decoded_time: bool = Field(True, description="Whether the dataset's time axis decodes")
     time_range: list[datetime] = Field(default_factory=list, description="[start, end] time slice")
     is_resampled: bool = Field(False, description="Whether to resample before export")
     resampling_frequency: str = Field("raw", description="Pandas resampling frequency label")
-    output_format: str = Field("nc", description="Output format: nc | csv | pq")
+    # Constrained, not a free str: this value becomes the filename extension in
+    # signing.new_filename, so an arbitrary string is a path-traversal primitive
+    # into the worker's write target.
+    output_format: Literal["nc", "csv", "pq", "parquet"] = Field("nc", description="Output format: nc | csv | pq")
 
     model_config = {
         "json_schema_extra": {

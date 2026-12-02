@@ -27,6 +27,7 @@ CF Discrete-Sampling-Geometry featureTypes:
 from enum import StrEnum
 
 import xarray as xr
+from common.urls import DatasetURLNotAllowed, validate_dataset_url  # noqa: F401
 from pydantic import AnyHttpUrl, BaseModel, field_validator
 
 
@@ -76,7 +77,9 @@ def guess_feature_type_from_data(data) -> str | None:
     Times are not decoded — only the global attributes are needed. Raises
     ``ValueError`` if the URL cannot be opened as a dataset.
     """
-    url = str(data)
+    # This path does not go through common.dataprep, so it needs its own
+    # allowlist check before the URL reaches xr.open_dataset.
+    url = validate_dataset_url(str(data))
     try:
         with xr.open_dataset(url, decode_times=False) as ds:
             return ds.attrs.get("featureType", None)

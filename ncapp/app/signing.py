@@ -86,7 +86,11 @@ def new_filename(output_format: str, label: str = "") -> str:
     short_uid = uuid.uuid4().hex[:10]
     slug = _slugify(label)
     stem = f"{slug}_{short_uid}" if slug else short_uid
-    return f"{stem}.{output_format}"
+    # *output_format* is slugified too: it is the one caller-supplied part of the
+    # name, and the result is joined onto the download dir to build the worker's
+    # write path, so a value containing "/" or ".." would escape that directory.
+    ext = _slugify(output_format) or "bin"
+    return f"{stem}.{ext}"
 
 
 def sign_filename(filename: str) -> str:

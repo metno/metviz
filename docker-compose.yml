@@ -19,6 +19,8 @@ services:
       DOWNLOAD_ENDPOINT: 'http://localhost:8000'
       # Must match the ncapp/worker key so tokens verify across services.
       DOWNLOAD_SIGNING_KEY: 'change-me-in-production'
+      # Must match ncapp's: sent as X-Api-Key on POST /process_data.
+      PROCESS_DATA_SECRET: 'dev-process-data-secret'
       PYTHONUNBUFFERED: 1
       # /opt/metviz is the import root for the shared `common` package
       # (mounted below at /opt/metviz/common).
@@ -56,6 +58,7 @@ services:
     environment:
       TSPLOT_DOWNLOAD: '/data/Download'
       DOWNLOAD_SIGNING_KEY: 'change-me-in-production'
+      PROCESS_DATA_SECRET: 'dev-process-data-secret'
       DOWNLOAD_TTL_SECONDS: '600'
       CELERY_BROKER_URL: 'redis://redis:6379/0'
       CELERY_RESULT_BACKEND: 'redis://redis:6379/0'

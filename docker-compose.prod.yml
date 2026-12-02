@@ -1,7 +1,7 @@
-# Production stack: Traefik front, /api -> ncapp (FastAPI), /panel -> ncview (Panel).
-# FastAPI + Celery scaled to all cores. TLS/domain/LB handled by an external proxy.
-# Config comes from .env (see .env in this directory). For a local smoke test set
-# PUBLIC_SCHEME=http and PUBLIC_HOST=<machine-ip>; in production use https + domain.
+# Production stack: Traefik front with TLS, host-based routing.
+#   metviz.met.no          → ncapp (FastAPI), Panel at /panel
+#   traefik.metviz.met.no  → Traefik dashboard (basic-auth protected)
+# Config comes from .env (see .env in this directory).
 services:
   traefik:
     # v3.7+ negotiates the Docker API version; older Traefik defaults to the
@@ -10,13 +10,71 @@ services:
     command:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
+      # HTTP entrypoint: only for the ACME challenge + redirect to HTTPS.
       - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      # HTTPS entrypoint.
+      - --entrypoints.websecure.address=:443
+      # Let's Encrypt via HTTP-01 challenge (no DNS API needed).
+      - --certificatesresolvers.le.acme.httpchallenge=true
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      # Dashboard (routed via label below, not insecure port).
+      - --api.dashboard=true
+      - --api.insecure=false
     ports:
-      - "${PUBLIC_PORT:-80}:80"
+      - "80:80"
+      - "443:443"
     volumes:
       # Rootless Docker socket (see .env DOCKER_SOCK). In rootless mode the
       # container's root maps to the host user, so it can read this socket.
       - "${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro"
+      - letsencrypt:/letsencrypt
+    labels:
+      - traefik.enable=true
+      # Dashboard router: host-matched, TLS, basic-auth.
+      - traefik.http.routers.traefik-dashboard.rule=Host(`traefik.metviz.met.no`)
+      - traefik.http.routers.traefik-dashboard.entrypoints=websecure
+      - traefik.http.routers.traefik-dashboard.tls.certresolver=le
+      - traefik.http.routers.traefik-dashboard.service=api@internal
+      - traefik.http.routers.traefik-dashboard.middlewares=met-nets,traefik-auth,secure-headers
+      # TRAEFIK_DASHBOARD_USERS: htpasswd-encoded "user:hash" pairs ($$-escaped).
+      # Generate with: htpasswd -nB admin | sed 's/\$/$$/g'
+      - traefik.http.middlewares.traefik-auth.basicauth.users=${TRAEFIK_DASHBOARD_USERS}
+      # Security headers shared by all routers.
+      # X-Frame-Options is intentionally absent: this app is embedded in iframes,
+      # and the header has no working allowlist (ALLOW-FROM is unsupported).
+      # Framing is restricted via CSP frame-ancestors below instead.
+      # The rest of CSP is deferred: Bokeh/Panel CDN sources need auditing first.
+      - traefik.http.middlewares.secure-headers.headers.stsSeconds=31536000
+      - traefik.http.middlewares.secure-headers.headers.stsIncludeSubdomains=true
+      - traefik.http.middlewares.secure-headers.headers.contentTypeNosniff=true
+      - traefik.http.middlewares.secure-headers.headers.referrerPolicy=strict-origin-when-cross-origin
+      - "traefik.http.middlewares.secure-headers.headers.permissionsPolicy=camera=(), microphone=(), geolocation=()"
+      # frame-ancestors only: safe to send to a Bokeh/Panel app because it
+      # constrains who may embed us, not where scripts may load from.
+      # Override FRAME_ANCESTORS in .env to pin this to exact Drupal origins.
+      - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=frame-ancestors ${FRAME_ANCESTORS:-'self' https://*.met.no}"
+      # Drop the upstream "server: uvicorn" fingerprint.
+      - traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Server=
+      # met networks allowed to reach the internal-only routes.
+      #
+      # INERT (0.0.0.0/0) BY DEFAULT, AND IT CANNOT BE FIXED HERE. This host
+      # runs ROOTLESS Docker, whose default rootlesskit port driver SNATs
+      # inbound traffic: Traefik sees the bridge gateway (172.18.0.1) as the
+      # client for every request, so a source-IP rule matches everyone or
+      # nobody. Do NOT "fix" this by allowing 172.18.0.0/16 - that permits the
+      # whole internet while looking restrictive.
+      # To make this enforceable, preserve the real source IP first, either by
+      # setting the rootlesskit port driver to slirp4netns on the daemon, or by
+      # filtering upstream of this host. Then set MET_IP_RANGES.
+      - "traefik.http.middlewares.met-nets.ipallowlist.sourcerange=${MET_IP_RANGES:-0.0.0.0/0}"
+      # Blocks everything arriving via Traefik. Used for /process_data, which
+      # ncview reaches directly at http://ncapp:8000 on the compose network and
+      # therefore never needs an edge route at all.
+      - "traefik.http.middlewares.deny-edge.ipallowlist.sourcerange=127.0.0.1/32"
     restart: unless-stopped
 
   ncview:
@@ -30,9 +88,14 @@ services:
       PANEL_ALLOW_ORIGIN: '${PANEL_ALLOW_ORIGIN:-*}'
       TSPLOT_DOWNLOAD: '/tspt/Download'
       PROCESSING_ENDPOINT: 'http://ncapp:8000'
-      DOWNLOAD_ENDPOINT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/api'
+      DOWNLOAD_ENDPOINT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}'
       DOWNLOAD_SIGNING_KEY: '${DOWNLOAD_SIGNING_KEY}'
-      API_BASE: '${API_BASE:-/api}'
+      PROCESS_DATA_SECRET: '${PROCESS_DATA_SECRET}'
+      # Empty = any public host (datasets are harvested externally).
+      # Internal destinations are blocked by OPENDAP_BLOCKED_NETWORKS.
+      OPENDAP_ALLOWED_HOSTS: '${OPENDAP_ALLOWED_HOSTS:-}'
+      OPENDAP_BLOCKED_NETWORKS: '${OPENDAP_BLOCKED_NETWORKS:-}'
+      API_BASE: '${API_BASE:-}'
       PYTHONUNBUFFERED: '1'
       PYTHONPATH: '/app:/seaice:/seaicemod:/opt/metviz'
       SEAICE_APP_ROOT: '/seaice'
@@ -48,8 +111,25 @@ services:
     entrypoint: ["/entrypoint.sh"]
     labels:
       - traefik.enable=true
-      - traefik.http.routers.panel.rule=PathPrefix(`/panel`)
-      - traefik.http.routers.panel.entrypoints=web
+      # More specific rule (Host + PathPrefix) wins over the ncapp catch-all.
+      # Catalog and OGC_client stay met-internal: OGC_client fetches
+      # user-supplied CSW/WMS endpoints, which the dataset-URL guard in
+      # common.urls does not cover. Higher priority than the public /panel rule.
+      - "traefik.http.routers.panel-internal.rule=Host(`metviz.met.no`) && (PathPrefix(`/panel/Catalog`) || PathPrefix(`/panel/OGC_client`))"
+      - traefik.http.routers.panel-internal.entrypoints=websecure
+      - traefik.http.routers.panel-internal.tls.certresolver=le
+      - traefik.http.routers.panel-internal.priority=250
+      - traefik.http.routers.panel-internal.middlewares=met-nets,secure-headers
+      - traefik.http.routers.panel-internal.service=panel
+      # PUBLIC: the browser opens the Bokeh WebSocket to /panel/TSP and
+      # /panel/TRJ directly. Matched as a whole prefix rather than per app so
+      # the shared Bokeh static assets (/panel/static, /panel/assets) stay
+      # reachable; the two private apps are carved out by the router above.
+      - "traefik.http.routers.panel.rule=Host(`metviz.met.no`) && PathPrefix(`/panel`)"
+      - traefik.http.routers.panel.entrypoints=websecure
+      - traefik.http.routers.panel.tls.certresolver=le
+      - traefik.http.routers.panel.priority=150
+      - traefik.http.routers.panel.middlewares=secure-headers
       - traefik.http.services.panel.loadbalancer.server.port=7000
     restart: unless-stopped
 
@@ -62,9 +142,16 @@ services:
     environment:
       TSPLOT_DOWNLOAD: '/data/Download'
       DOWNLOAD_SIGNING_KEY: '${DOWNLOAD_SIGNING_KEY}'
+      PROCESS_DATA_SECRET: '${PROCESS_DATA_SECRET}'
+      # Empty = any public host (datasets are harvested externally).
+      # Internal destinations are blocked by OPENDAP_BLOCKED_NETWORKS.
+      OPENDAP_ALLOWED_HOSTS: '${OPENDAP_ALLOWED_HOSTS:-}'
+      OPENDAP_BLOCKED_NETWORKS: '${OPENDAP_BLOCKED_NETWORKS:-}'
+      DISABLE_API_DOCS: '1'
       DOWNLOAD_TTL_SECONDS: '600'
       CELERY_BROKER_URL: 'redis://redis:6379/0'
       CELERY_RESULT_BACKEND: 'redis://redis:6379/0'
+      # Panel backend URLs: browser-reachable (WebSocket from user's browser).
       PANEL_TSP_URL: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/TSP'
       PANEL_TRJ_URL: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/TRJ'
       PYTHONUNBUFFERED: '1'
@@ -73,16 +160,46 @@ services:
       - ./ncapp/app:/app
       - ./metviz/common:/opt/metviz/common
       - download-data:/data/Download
+    # No --root-path: app now lives at the domain root, not under /api.
     command: >
       sh -c 'exec uvicorn main:app --host 0.0.0.0 --port 8000
       --workers ${UVICORN_WORKERS:-$(nproc)}
-      --proxy-headers --forwarded-allow-ips=* --root-path /api'
+      --proxy-headers --forwarded-allow-ips=*'
     labels:
       - traefik.enable=true
-      - traefik.http.routers.api.rule=PathPrefix(`/api`)
-      - traefik.http.routers.api.entrypoints=web
-      - traefik.http.routers.api.middlewares=api-strip
-      - traefik.http.middlewares.api-strip.stripprefix.prefixes=/api
+      # Catch-all for metviz.met.no: everything not matched by the /panel router.
+      # /process_data is blocked at the edge. ncview posts to it over the
+      # compose network (PROCESSING_ENDPOINT=http://ncapp:8000), so nothing
+      # legitimate reaches it through Traefik.
+      - "traefik.http.routers.api-deny.rule=Host(`metviz.met.no`) && PathPrefix(`/process_data`)"
+      - traefik.http.routers.api-deny.entrypoints=websecure
+      - traefik.http.routers.api-deny.tls.certresolver=le
+      - traefik.http.routers.api-deny.priority=300
+      - traefik.http.routers.api-deny.middlewares=deny-edge,secure-headers
+      - traefik.http.routers.api-deny.service=api
+      # met-internal API surface.
+      - "traefik.http.routers.api-internal.rule=Host(`metviz.met.no`) && (PathPrefix(`/getFeatureType`) || PathPrefix(`/bokehplot`) || PathPrefix(`/metviz`))"
+      - traefik.http.routers.api-internal.entrypoints=websecure
+      - traefik.http.routers.api-internal.tls.certresolver=le
+      - traefik.http.routers.api-internal.priority=250
+      - traefik.http.routers.api-internal.middlewares=met-nets,secure-headers
+      - traefik.http.routers.api-internal.service=api
+      # PUBLIC: /TSP and /TRJ are browser entry points; /results is the download
+      # landing page and /file_results serves the bytes, so both must be open or
+      # downloads break for everyone.
+      - "traefik.http.routers.api-public.rule=Host(`metviz.met.no`) && (PathPrefix(`/TSP`) || PathPrefix(`/TRJ`) || PathPrefix(`/results`) || PathPrefix(`/file_results`))"
+      - traefik.http.routers.api-public.entrypoints=websecure
+      - traefik.http.routers.api-public.tls.certresolver=le
+      - traefik.http.routers.api-public.priority=200
+      - traefik.http.routers.api-public.middlewares=secure-headers
+      - traefik.http.routers.api-public.service=api
+      # Catch-all: anything not published above is met-internal, so a new
+      # endpoint is private until it is explicitly routed.
+      - "traefik.http.routers.api.rule=Host(`metviz.met.no`)"
+      - traefik.http.routers.api.entrypoints=websecure
+      - traefik.http.routers.api.tls.certresolver=le
+      - traefik.http.routers.api.priority=1
+      - traefik.http.routers.api.middlewares=met-nets,secure-headers
       - traefik.http.services.api.loadbalancer.server.port=8000
     depends_on:
       - redis
@@ -97,6 +214,10 @@ services:
     environment:
       TSPLOT_DOWNLOAD: '/data/Download'
       DOWNLOAD_SIGNING_KEY: '${DOWNLOAD_SIGNING_KEY}'
+      # Empty = any public host (datasets are harvested externally).
+      # Internal destinations are blocked by OPENDAP_BLOCKED_NETWORKS.
+      OPENDAP_ALLOWED_HOSTS: '${OPENDAP_ALLOWED_HOSTS:-}'
+      OPENDAP_BLOCKED_NETWORKS: '${OPENDAP_BLOCKED_NETWORKS:-}'
       DOWNLOAD_TTL_SECONDS: '600'
       CELERY_BROKER_URL: 'redis://redis:6379/0'
       CELERY_RESULT_BACKEND: 'redis://redis:6379/0'
@@ -123,3 +244,4 @@ services:
 volumes:
   download-data:
   redis-data:
+  letsencrypt:
