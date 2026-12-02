@@ -125,17 +125,52 @@ def _unlink(path: Path) -> None:
         pass
 
 
-def _page(request: Request, name: str, **context):
+def _page(request: Request, name: str, status_code: int = 200, **context):
     """Render a template using the current (request-first) Starlette signature."""
-    return templates.TemplateResponse(request, name, context)
+    return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+
+def _status_page(request: Request, *, kind: str, code: int, title: str, message: str, error: str | None = None):
+    """Render the shared error landing page with a truthful status code.
+
+    These used to return 200 with an HTML body, so a browser following a
+    download link saved an error page under the export's .nc filename.
+    """
+    return _page(
+        request, "status.html", status_code=code, kind=kind, code=code, title=title, message=message, error=error
+    )
 
 
 def _failed_page(request: Request, token: str, reason: str):
-    return _page(request, "error.html", id=token, error=f"Export failed: {reason}")
+    return _status_page(
+        request,
+        kind="error",
+        code=500,
+        title="The export failed",
+        message="MetViz could not generate this file. Try the export again, or pick different variables.",
+        error=reason,
+    )
 
 
 def _expired_page(request: Request, token: str):
-    return _page(request, "expired.html", id=token, error="The download link has expired.")
+    return _status_page(
+        request,
+        kind="expired",
+        code=410,
+        title="This download has expired",
+        message="Download links are short-lived. The file has been removed from the server — run the export again to get a fresh link.",
+    )
+
+
+def _bad_token_page(request: Request, reason: str):
+    return _status_page(
+        request,
+        kind="notfound",
+        code=404,
+        title="This download link is not valid",
+        message="The link looks incomplete or altered. Copy it again from MetViz, or run the export once more.",
+        error=reason,
+    )
 
 
 @router.get("/results/{download_token}")
@@ -144,7 +179,7 @@ async def download_landing(request: Request, download_token: str):
     try:
         filename = filename_from_token(download_token)
     except BadSignature as exc:
-        return _page(request, "error.html", id=download_token, error=str(exc))
+        return _bad_token_page(request, str(exc))
 
     status = read_status(download_token)
     if status.get("status") == "FAILED":
@@ -180,7 +215,7 @@ async def serve_file(request: Request, download_token: str):
     try:
         filename = filename_from_token(download_token)
     except BadSignature as exc:
-        return _page(request, "error.html", id=download_token, error=str(exc))
+        return _bad_token_page(request, str(exc))
 
     status = read_status(download_token)
     if status.get("status") == "FAILED":
@@ -189,7 +224,13 @@ async def serve_file(request: Request, download_token: str):
     path = download_dir() / filename
     expiry = file_expiry(path)
     if expiry is None:
-        return _page(request, "error.html", id=download_token, error="File not ready yet (still processing).")
+        return _status_page(
+            request,
+            kind="expired",
+            code=409,
+            title="Not ready yet",
+            message="The export is still being generated. Go back to the download page, which refreshes until the file is ready.",
+        )
     if expiry <= _now():
         _unlink(path)
         return _expired_page(request, download_token)

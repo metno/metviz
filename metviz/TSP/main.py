@@ -102,7 +102,10 @@ pn.config.raw_css.append("""
 logger = create_logger(__name__)
 logger.info("Starting the application...")
 
-templates = Jinja2Templates(directory="/app/templates")
+# /assets is where this container's templates live (metviz/assets); /app only
+# exists in the ncapp and worker containers, so the old path raised
+# TemplateNotFound exactly when a dataset failed to load.
+templates = Jinja2Templates(directory=os.environ.get("METVIZ_ASSETS_DIR", "/assets"))
 
 # Resampling-frequency labels shown in the UI.
 FREQUENCY_OPTIONS = ["--", "Hourly", "Calendar day", "Weekly", "Month end", "Quarter end", "Yearly"]

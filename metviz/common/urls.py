@@ -65,14 +65,8 @@ def allowed_dataset_hosts() -> tuple[str, ...]:
     return tuple(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
-def blocked_dataset_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
-    """Return the networks a dataset URL must not resolve into."""
-    # Blank falls back to the default rather than disabling the check: an empty
-    # env var is far more likely to be a deployment slip than a decision.
-    # Disabling it takes the explicit value "none".
-    raw = os.environ.get("OPENDAP_BLOCKED_NETWORKS", "").strip() or _DEFAULT_BLOCKED_NETWORKS
-    if raw.strip().lower() == "none":
-        return ()
+def _parse_networks(raw: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Parse a comma-separated CIDR list, skipping entries that do not parse."""
     nets = []
     for part in raw.split(","):
         part = part.strip()
@@ -83,6 +77,28 @@ def blocked_dataset_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Ne
         except ValueError:
             continue
     return tuple(nets)
+
+
+def allowed_dataset_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Return CIDRs exempt from :func:`blocked_dataset_networks`.
+
+    For an OPeNDAP server that is genuinely wanted but only reachable on
+    private space — a partner THREDDS over a VPN, or one on the same LAN.
+    Keep these as narrow as possible (a /32 for a single host): every address
+    listed here is one the server can be made to connect to.
+    """
+    return _parse_networks(os.environ.get("OPENDAP_ALLOWED_NETWORKS", ""))
+
+
+def blocked_dataset_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Return the networks a dataset URL must not resolve into."""
+    # Blank falls back to the default rather than disabling the check: an empty
+    # env var is far more likely to be a deployment slip than a decision.
+    # Disabling it takes the explicit value "none".
+    raw = os.environ.get("OPENDAP_BLOCKED_NETWORKS", "").strip() or _DEFAULT_BLOCKED_NETWORKS
+    if raw.lower() == "none":
+        return ()
+    return _parse_networks(raw)
 
 
 def _resolved_addresses(host: str) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
@@ -147,7 +163,13 @@ def validate_dataset_url(url: str, *, label: str = "dataset") -> str:
 
     blocked = blocked_dataset_networks()
     if blocked:
+        exempt = allowed_dataset_networks()
         for address in _resolved_addresses(host):
+            # An exemption wins for that address, but every address is still
+            # checked: a host resolving to both an exempt and a blocked address
+            # is rejected rather than allowed on the strength of one of them.
+            if any(address.version == net.version and address in net for net in exempt):
+                continue
             for net in blocked:
                 if address.version == net.version and address in net:
                     raise DatasetURLNotAllowed(f"{label} host resolves to a blocked address: {host} -> {address}")
