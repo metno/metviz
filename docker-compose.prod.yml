@@ -75,6 +75,13 @@ services:
       # ncview reaches directly at http://ncapp:8000 on the compose network and
       # therefore never needs an edge route at all.
       - "traefik.http.middlewares.deny-edge.ipallowlist.sourcerange=127.0.0.1/32"
+      # Panel's static assets are fetched by script from the embedding site's
+      # origin, so they need CORS; without it the loading spinner and fonts are
+      # blocked. Safe to open: these are public JS/CSS/SVG and no credentials
+      # are involved. Scoped to the static paths, not the app itself.
+      - "traefik.http.middlewares.panel-cors.headers.accessControlAllowOriginList=*"
+      - "traefik.http.middlewares.panel-cors.headers.accessControlAllowMethods=GET,HEAD,OPTIONS"
+      - "traefik.http.middlewares.panel-cors.headers.accessControlMaxAge=86400"
     restart: unless-stopped
 
   ncview:
@@ -86,6 +93,9 @@ services:
       LOG_LEVEL: 'info'
       PANEL_PREFIX: '${PANEL_PREFIX:-/panel}'
       PANEL_ALLOW_ORIGIN: '${PANEL_ALLOW_ORIGIN:-*}'
+      # Points Panel's CDN_DIST at the mirror the entrypoint builds from the
+      # installed package, so no page fetches from cdn.holoviz.org.
+      PANEL_CDN_ROOT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/panel-cdn/'
       TSPLOT_DOWNLOAD: '/tspt/Download'
       PROCESSING_ENDPOINT: 'http://ncapp:8000'
       DOWNLOAD_ENDPOINT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}'
@@ -125,6 +135,14 @@ services:
       # /panel/TRJ directly. Matched as a whole prefix rather than per app so
       # the shared Bokeh static assets (/panel/static, /panel/assets) stay
       # reachable; the two private apps are carved out by the router above.
+      # Static assets: public and CORS-enabled, so an embedding site can load
+      # them. Higher priority than the /panel router below.
+      - "traefik.http.routers.panel-static.rule=Host(`metviz.met.no`) && (PathPrefix(`/panel/static`) || PathPrefix(`/panel/assets`) || PathPrefix(`/panel/panel-cdn`))"
+      - traefik.http.routers.panel-static.entrypoints=websecure
+      - traefik.http.routers.panel-static.tls.certresolver=le
+      - traefik.http.routers.panel-static.priority=260
+      - traefik.http.routers.panel-static.middlewares=panel-cors,secure-headers
+      - traefik.http.routers.panel-static.service=panel
       - "traefik.http.routers.panel.rule=Host(`metviz.met.no`) && PathPrefix(`/panel`)"
       - traefik.http.routers.panel.entrypoints=websecure
       - traefik.http.routers.panel.tls.certresolver=le

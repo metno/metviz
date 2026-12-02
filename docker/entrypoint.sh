@@ -19,6 +19,49 @@ for _o in ${PANEL_ALLOW_ORIGIN:-*}; do
 done
 set +f
 
+# Serve Panel's bundled assets ourselves instead of from cdn.holoviz.org.
+#
+# panel/theme/base.py builds theme CSS URLs from CDN_DIST unconditionally, so
+# those stay on the CDN even though use_cdn() is already False here. CDN_DIST
+# derives from PANEL_CDN_ROOT, so pointing that at a path we serve brings them
+# in-house. The layout CDN_DIST expects is <root>/<JS_VERSION>/dist/.
+#
+# Taken from the installed panel package rather than vendored, so it can never
+# drift from the running version. Hard-linked where the filesystem allows, so
+# it costs no extra space and is near-instant.
+#
+# PANEL_CDN_ROOT must be absolute: when the app is embedded, a root-relative
+# URL would resolve against the embedding site's origin. So an unset or empty
+# PUBLIC_HOST yields "https:///..." — rejected here rather than shipped, since
+# a broken stylesheet URL is worse than using the public CDN.
+PANEL_CDN_DIR=${PANEL_CDN_DIR:-/opt/panel-cdn}
+case "${PANEL_CDN_ROOT}" in
+  *://[!/]*) : ;;                       # has a host, good
+  "") : ;;                              # not configured, nothing to check
+  *) echo "panel-cdn: PANEL_CDN_ROOT='${PANEL_CDN_ROOT}' has no host; ignoring it" >&2
+     unset PANEL_CDN_ROOT ;;
+esac
+_panel_dist=$(python -c 'import os, panel; print(os.path.join(os.path.dirname(panel.__file__), "dist"))' 2>/dev/null)
+_js_version=$(python -c 'from panel.io.resources import JS_VERSION; print(JS_VERSION)' 2>/dev/null)
+CDN_STATIC_ARG=""
+if [ -n "${_js_version}" ] && [ -d "${_panel_dist}" ]; then
+  if [ ! -e "${PANEL_CDN_DIR}/${_js_version}/dist" ]; then
+    mkdir -p "${PANEL_CDN_DIR}/${_js_version}"
+    # Symlink first: the package dist is ~107MB and lives on a read-only
+    # overlay layer, so hard links fall back to a full copy on every start.
+    ln -s "${_panel_dist}" "${PANEL_CDN_DIR}/${_js_version}/dist" 2>/dev/null \
+      || cp -al "${_panel_dist}" "${PANEL_CDN_DIR}/${_js_version}/dist" 2>/dev/null \
+      || cp -a "${_panel_dist}" "${PANEL_CDN_DIR}/${_js_version}/dist"
+  fi
+  CDN_STATIC_ARG="panel-cdn=${PANEL_CDN_DIR}"
+  echo "panel-cdn: serving panel ${_js_version} assets from ${PANEL_CDN_DIR}"
+else
+  # Without the mirror, leave PANEL_CDN_ROOT unset so Panel falls back to its
+  # public CDN; a missing local copy must not blank out the stylesheets.
+  unset PANEL_CDN_ROOT
+  echo "panel-cdn: panel dist not found; falling back to the public CDN" >&2
+fi
+
 # cryo colorscheme
 ## light #beb9d7   
 ## dark #464769 
@@ -33,5 +76,5 @@ set +f
 # X-Forwarded-Proto/Host (so it emits wss:// + the public host). The allowed
 # WebSocket origin defaults to '*' (dev/VPN); in production set
 # PANEL_ALLOW_ORIGIN to the public host, e.g. metviz.metsis-dev.k8s.met.no.
-panel serve ${PREFIX_ARG} --use-xheaders --autoreload --port ${PORT} --cookie-secret my_super_safe_cookie_secret --address 0.0.0.0 --log-level ${LOG_LEVEL} --index /assets/custom_index.html --static-dirs assets=/assets ${ORIGIN_ARGS}  /TSP /TRJ /Catalog /OGC_client --index-titles /TSP="NC-Visualization Tool" /TRJ="Trajectory" /Catalog="Search Catalog" /OGC_client="OGC Client"
+panel serve ${PREFIX_ARG} --use-xheaders --autoreload --port ${PORT} --cookie-secret my_super_safe_cookie_secret --address 0.0.0.0 --log-level ${LOG_LEVEL} --index /assets/custom_index.html --static-dirs assets=/assets ${CDN_STATIC_ARG} ${ORIGIN_ARGS}  /TSP /TRJ /Catalog /OGC_client --index-titles /TSP="NC-Visualization Tool" /TRJ="Trajectory" /Catalog="Search Catalog" /OGC_client="OGC Client"
 # /OGC_client="OGC Client" /daily="Sea Ice Daily" /monthly="Sea Ice Monthly" /monthlymod="Sea Ice Model" /anymap="Anymap"

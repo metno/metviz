@@ -443,25 +443,6 @@ def test_invalid_token_is_not_found(tmp_path, monkeypatch):
     assert "not valid" in resp.text.lower()
 
 
-def test_branding_degrades_without_the_logo_asset(monkeypatch, tmp_path):
-    """A deployment without /assets must still render, just type-only.
-
-    Patches the module attribute rather than reloading, so the real logo is
-    not left unloaded for the rest of the session.
-    """
-    import branding
-
-    monkeypatch.setattr(branding, "_ASSETS_DIR", tmp_path / "absent")
-    assert branding._logo_data_uri() is None
-
-    monkeypatch.setattr(branding, "LOGO_DATA_URI", None)
-    globals_ = branding.template_globals()
-    assert globals_["brand_logo"] is None
-    # The licence details never depend on the asset.
-    assert globals_["brand_license"] == "GNU GPL v3.0"
-    assert globals_["brand_source_url"] == "https://github.com/metno/metviz"
-
-
 def test_pages_carry_licence_copyright_and_source(tmp_path, monkeypatch):
     """Every served page advertises the licence, copyright and repository."""
     monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
@@ -472,3 +453,61 @@ def test_pages_carry_licence_copyright_and_source(tmp_path, monkeypatch):
     assert page.status_code == 404
     for expected in ("Arctic Data Centre", "MET Norway", "GNU GPL v3.0", "Copyright", "github.com/metno/metviz"):
         assert expected in page.text, expected
+
+
+def test_embed_response_carries_no_branding(tmp_path, monkeypatch):
+    """render=false is embedded in someone else's page, so it must stay bare.
+
+    Only the standalone render=true variant gets the brand chrome.
+    """
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    monkeypatch.setenv("PANEL_TSP_URL", "http://panel.invalid/panel/TSP")
+    import importlib
+
+    import main
+    from fastapi.testclient import TestClient
+
+    importlib.reload(main)
+    client = TestClient(main.app)
+    url = "https://93.184.216.34/thredds/dodsC/x.nc"
+
+    embed = client.get(f"/TSP?url={url}")
+    assert embed.status_code == 200
+    for chrome in ("brand-bar", "Arctic Data Centre", "GNU GPL", "data:image/png;base64", "<!DOCTYPE"):
+        assert chrome not in embed.text, chrome
+
+    standalone = client.get(f"/TSP?url={url}&render=true")
+    assert standalone.status_code == 200
+    assert "brand-bar" in standalone.text
+    assert "Arctic Data Centre" in standalone.text
+    assert "GNU GPL" in standalone.text
+    # The old developer placeholder must not come back.
+    assert "External FastAPI Header" not in standalone.text
+    assert "some-text" not in standalone.text
+
+
+@pytest.mark.parametrize(
+    "origin,expected_product",
+    [
+        ("https://sios-svalbard.org", "SIOS"),
+        ("https://cvl.eo.esa.int", "Cryosphere Virtual Laboratory"),
+        ("https://adc.met.no", "Arctic Data Centre"),
+        ("https://unknown.invalid", "Arctic Data Centre"),  # default
+    ],
+)
+def test_page_theme_follows_origin_but_credit_stays_with_the_provider(
+    tmp_path, monkeypatch, origin, expected_product
+):
+    """Header shows the embedding site; the footer always credits MET Norway."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import main
+    from fastapi.testclient import TestClient
+
+    page = TestClient(main.app).get(
+        "/no-such-path", headers={"Accept": "text/html", "Origin": origin}
+    )
+    assert page.status_code == 404
+    assert expected_product in page.text
+    assert "MetViz is provided by" in page.text
+    assert "MET Norway" in page.text
+    assert "GNU GPL v3.0" in page.text

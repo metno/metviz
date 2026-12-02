@@ -1,0 +1,10 @@
+{
+  "key": "sios",
+  "product": "SIOS",
+  "org": "Svalbard Integrated Arctic Earth Observing System",
+  "org_url": "https://sios-svalbard.org",
+  "origins": [
+    "sios-svalbard.org",
+    "*.sios-svalbard.org"
+  ]
+}

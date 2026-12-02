@@ -1,0 +1,19 @@
+{
+  "key": "adc",
+  "default": true,
+  "product": "Arctic Data Centre",
+  "org": "MET Norway",
+  "org_url": "https://adc.met.no",
+  "logo": "ADC_logo.png",
+  "origins": [
+    "adc.met.no",
+    "met.no",
+    "*.met.no"
+  ],
+  "colors": {
+    "header_background": "#003366",
+    "header_text": "#ffffff",
+    "link": "#005499",
+    "link_dark": "#7fb3e3"
+  }
+}

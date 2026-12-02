@@ -1,0 +1,10 @@
+{
+  "key": "satellittdata",
+  "product": "Satellittdata.no",
+  "org": "MET Norway",
+  "org_url": "https://satellittdata.no",
+  "origins": [
+    "satellittdata.no",
+    "*.satellittdata.no"
+  ]
+}

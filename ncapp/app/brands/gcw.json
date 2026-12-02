@@ -1,0 +1,9 @@
+{
+  "key": "gcw",
+  "product": "Global Cryosphere Watch",
+  "org": "WMO",
+  "org_url": "https://gcw.met.no",
+  "origins": [
+    "gcw.met.no"
+  ]
+}
