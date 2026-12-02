@@ -1,0 +1,9 @@
+{
+  "key": "yopp",
+  "product": "YOPP Data Portal",
+  "org": "Year of Polar Prediction",
+  "org_url": "https://yopp.met.no",
+  "origins": [
+    "yopp.met.no"
+  ]
+}

@@ -159,3 +159,62 @@ def test_licence_details_are_not_per_brand():
     assert g["brand_license"] == "GNU GPL v3.0"
     assert g["brand_source_url"] == "https://github.com/metno/metviz"
     assert "MET Norway" in g["brand_copyright"]
+
+
+# The sites that embed MetViz, as configured in ncapp/app/brands/.
+EMBEDDING_ORIGINS = {
+    "cvl.eo.esa.int": "cvl",
+    "adc.met.no": "adc",
+    "sios-svalbard.org": "sios",
+    "nordatanet.no": "nordatanet",
+    "satellittdata.no": "satellittdata",
+    "gcw.met.no": "gcw",
+    "data.arcticobserving.org": "arcticobserving",
+    "yopp.met.no": "yopp",
+    "applicate.met.no": "applicate",
+    "data.met.no": "metdata",
+}
+
+
+@pytest.mark.parametrize("origin,key", sorted(EMBEDDING_ORIGINS.items()))
+def test_each_embedding_origin_selects_its_own_brand(origin, key):
+    """Uses the shipped registry, so a mis-edited brand file fails here."""
+    import branding
+
+    assert branding.resolve_brand(FakeRequest({"origin": f"https://{origin}"})).key == key
+
+
+def test_met_no_subdomains_beat_the_adc_wildcard():
+    """adc.json claims *.met.no; an explicitly configured subdomain must win."""
+    import branding
+
+    for origin in ("gcw.met.no", "yopp.met.no", "applicate.met.no", "data.met.no"):
+        assert branding.resolve_brand(FakeRequest({"origin": f"https://{origin}"})).key != "adc"
+    # An unlisted met.no subdomain still falls to ADC.
+    assert branding.resolve_brand(FakeRequest({"origin": "https://unlisted.met.no"})).key == "adc"
+
+
+def test_every_brand_is_distinct_and_complete():
+    import branding
+
+    assert len(branding.BRANDS) >= len(EMBEDDING_ORIGINS)
+    products = [b.product for b in branding.BRANDS.values()]
+    assert len(products) == len(set(products)), "two brands share a product name"
+    for brand in branding.BRANDS.values():
+        assert brand.product and brand.org and brand.org_url
+
+
+def test_attribution_is_the_provider_not_the_embedding_site():
+    """The theme follows the origin; the credit does not.
+
+    MET Norway runs the service for every embedding site, so the footer must
+    name MET Norway whichever brand the header shows.
+    """
+    import branding
+
+    g = branding.template_globals()
+    assert g["brand_provider"] == "MET Norway"
+    assert g["brand_provider_url"] == "https://www.met.no"
+    # Provider details are globals, never per-brand fields.
+    for brand in branding.BRANDS.values():
+        assert not hasattr(brand, "provider")

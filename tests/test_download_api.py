@@ -484,3 +484,30 @@ def test_embed_response_carries_no_branding(tmp_path, monkeypatch):
     # The old developer placeholder must not come back.
     assert "External FastAPI Header" not in standalone.text
     assert "some-text" not in standalone.text
+
+
+@pytest.mark.parametrize(
+    "origin,expected_product",
+    [
+        ("https://sios-svalbard.org", "SIOS"),
+        ("https://cvl.eo.esa.int", "Cryosphere Virtual Laboratory"),
+        ("https://adc.met.no", "Arctic Data Centre"),
+        ("https://unknown.invalid", "Arctic Data Centre"),  # default
+    ],
+)
+def test_page_theme_follows_origin_but_credit_stays_with_the_provider(
+    tmp_path, monkeypatch, origin, expected_product
+):
+    """Header shows the embedding site; the footer always credits MET Norway."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import main
+    from fastapi.testclient import TestClient
+
+    page = TestClient(main.app).get(
+        "/no-such-path", headers={"Accept": "text/html", "Origin": origin}
+    )
+    assert page.status_code == 404
+    assert expected_product in page.text
+    assert "MetViz is provided by" in page.text
+    assert "MET Norway" in page.text
+    assert "GNU GPL v3.0" in page.text

@@ -1,0 +1,10 @@
+{
+  "key": "nordatanet",
+  "product": "NorDataNet",
+  "org": "Norwegian Scientific Data Network",
+  "org_url": "https://nordatanet.no",
+  "origins": [
+    "nordatanet.no",
+    "*.nordatanet.no"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "key": "metdata",
+  "product": "MET Norway Data",
+  "org": "MET Norway",
+  "org_url": "https://data.met.no",
+  "origins": [
+    "data.met.no"
+  ]
+}

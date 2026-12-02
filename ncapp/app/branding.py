@@ -38,8 +38,10 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
-# The software licence describes MetViz, not the embedding site, so these are
-# shown on every page regardless of brand.
+# MetViz is run by one organisation for every site that embeds it, so
+# attribution and licence are fixed; only the header theme follows the origin.
+PROVIDER = "MET Norway"
+PROVIDER_URL = "https://www.met.no"
 SOURCE_URL = "https://github.com/metno/metviz"
 LICENSE_NAME = "GNU GPL v3.0"
 LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
@@ -189,6 +191,8 @@ def template_globals() -> dict[str, object]:
     """Values and helpers every served page can reference."""
     return {
         "brand_for": resolve_brand,
+        "brand_provider": PROVIDER,
+        "brand_provider_url": PROVIDER_URL,
         "brand_source_url": SOURCE_URL,
         "brand_license": LICENSE_NAME,
         "brand_license_url": LICENSE_URL,

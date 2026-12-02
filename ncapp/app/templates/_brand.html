@@ -101,11 +101,16 @@
 </header>
 {% endmacro %}
 
-{% macro footer(b) %}
+{#
+  Deliberately takes no brand: the header carries the embedding site's
+  identity, while attribution goes to the single service provider whichever
+  site the visitor arrived from.
+#}
+{% macro footer() %}
 <footer class="site-footer">
     <div>
-        MetViz — {{ b.product }},
-        <a href="{{ b.org_url }}" rel="noopener">{{ b.org }}</a>
+        MetViz is provided by
+        <a href="{{ brand_provider_url }}" rel="noopener">{{ brand_provider }}</a>
     </div>
     <div>
         {{ brand_copyright }}<span class="sep">·</span>Licensed under

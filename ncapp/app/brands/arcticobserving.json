@@ -1,0 +1,10 @@
+{
+  "key": "arcticobserving",
+  "product": "Arctic Observing",
+  "org": "Arctic Observing Summit",
+  "org_url": "https://data.arcticobserving.org",
+  "origins": [
+    "data.arcticobserving.org",
+    "arcticobserving.org"
+  ]
+}

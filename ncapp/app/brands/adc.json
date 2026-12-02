@@ -3,9 +3,10 @@
   "default": true,
   "product": "Arctic Data Centre",
   "org": "MET Norway",
-  "org_url": "https://www.met.no",
+  "org_url": "https://adc.met.no",
   "logo": "ADC_logo.png",
   "origins": [
+    "adc.met.no",
     "met.no",
     "*.met.no"
   ],

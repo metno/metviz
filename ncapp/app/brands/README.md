@@ -17,8 +17,36 @@ drop in a file, put its logo in `metviz/assets/`, and restart ncapp.
 | `default` | no | Exactly one brand should set this; it is used when nothing else matches. |
 | `colors` | no | `header_background`, `header_text`, `link`, `link_dark`. Missing keys fall back to the ADC values. |
 
-Licence, copyright and the source-code link are **not** per-brand: they describe
-the software, not the site embedding it, so they appear on every page.
+## What is *not* per-brand
+
+The header follows the embedding site. Attribution does not: MET Norway runs
+MetViz for all of these sites, so the footer always reads "MetViz is provided
+by MET Norway" and carries the copyright, GPL v3.0 and source link, whichever
+brand is selected. Those live in `branding.py` as `PROVIDER`, `PROVIDER_URL`,
+`COPYRIGHT`, `LICENSE_NAME` and `SOURCE_URL` — not as brand fields.
+
+A brand's `org` / `org_url` therefore name the *embedding site* and appear only
+in the header, never as the service provider.
+
+## Configured sites
+
+| Origin | Key | Logo | Colours |
+| --- | --- | --- | --- |
+| `adc.met.no` (+ `*.met.no` fallback) | `adc` | yes | yes |
+| `cvl.eo.esa.int` | `cvl` | — | — |
+| `sios-svalbard.org` | `sios` | — | — |
+| `nordatanet.no` | `nordatanet` | — | — |
+| `satellittdata.no` | `satellittdata` | — | — |
+| `gcw.met.no` | `gcw` | — | — |
+| `data.arcticobserving.org` | `arcticobserving` | — | — |
+| `yopp.met.no` | `yopp` | — | — |
+| `applicate.met.no` | `applicate` | — | — |
+| `data.met.no` | `metdata` | — | — |
+
+Entries marked "—" inherit the ADC logo-less header and the fallback colours.
+Fill them in by adding `logo` (with the file in `metviz/assets/`) and `colors`.
+An explicitly listed `*.met.no` subdomain beats the ADC wildcard, so `gcw.met.no`
+resolves to `gcw`, not `adc`.
 
 ## How a brand is chosen
 
