@@ -29,6 +29,8 @@ import owslib.wms
 import panel as pn
 from ipyleaflet import WMSLayer, projections
 
+from .urls import validate_dataset_url
+
 # WMS request-control params that belong to a specific operation (e.g. a
 # GetCapabilities link). They must be stripped from the base URL before it is
 # handed to a WMSLayer, which appends its own GetMap params.
@@ -55,8 +57,11 @@ def list_layers(url: str):
     *layers* is a list of ``(name, title)`` tuples; *crs* is the sorted set of
     EPSG codes (e.g. ``"EPSG:4326"``) supported across all layers. Raises on
     network/parse failure — the caller is expected to handle the exception.
+
+    *url* is typed in by the user, so it is screened before the fetch: any
+    public host is fine, but it must not resolve to an internal address.
     """
-    wms = owslib.wms.WebMapService(url)
+    wms = owslib.wms.WebMapService(validate_dataset_url(url, label="WMS endpoint"))
     layers = [(name, getattr(layer, "title", "") or "") for name, layer in wms.contents.items()]
     crs = set()
     for layer in wms.contents.values():

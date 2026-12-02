@@ -362,3 +362,52 @@ def test_cswrecord_opendap_url_property():
 )
 def test_target_app_for(feature_type, app):
     assert target_app_for(feature_type) == app
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://127.0.0.1:8080/csw",
+        "http://10.242.1.5/csw",  # met internal
+        "http://169.254.169.254/csw",  # cloud metadata
+        "http://192.168.1.1/csw",
+        "file:///etc/passwd",
+        "/etc/passwd",
+    ],
+)
+def test_connect_rejects_internal_endpoint(endpoint):
+    """The CSW endpoint is user-typed, so it must not reach internal services.
+
+    IP literals and non-http schemes only, so no DNS lookup is needed.
+    """
+    from common.csw import connect
+    from common.urls import DatasetURLNotAllowed
+
+    with pytest.raises(DatasetURLNotAllowed):
+        connect(endpoint)
+
+
+def test_search_rejects_internal_endpoint():
+    """search() builds its own connection, so it needs the check too."""
+    from common.csw import search
+    from common.urls import DatasetURLNotAllowed
+
+    with pytest.raises(DatasetURLNotAllowed):
+        search("http://127.0.0.1:8080/csw")
+
+
+def test_connect_accepts_public_endpoint(monkeypatch):
+    """Third-party catalogues must keep working: no host allowlist."""
+    import common.csw as csw_mod
+
+    seen = {}
+
+    def _fake(endpoint, **kwargs):
+        seen["endpoint"] = endpoint
+        return SimpleNamespace(version="2.0.2")
+
+    monkeypatch.setattr(csw_mod, "CatalogueServiceWeb", _fake)
+    # 93.184.216.34 is public and outside every blocked range; an IP literal
+    # keeps this offline.
+    csw_mod.connect("https://93.184.216.34/csw")
+    assert seen["endpoint"] == "https://93.184.216.34/csw"

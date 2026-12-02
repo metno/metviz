@@ -37,7 +37,7 @@ from owslib.fes import SortBy, SortProperty
 from owslib.iso import MD_Metadata
 
 from .routing import target_app_for  # noqa: F401  (re-exported for callers)
-from .urls import feature_type_from_url
+from .urls import feature_type_from_url, validate_dataset_url
 
 try:  # geolinks is optional; we have URL/scheme fallbacks without it.
     from geolinks import sniff_link
@@ -325,7 +325,11 @@ def connect(endpoint: str, timeout: int = 60, skip_caps: bool = False) -> Catalo
     re-fetched on every page turn. Pass ``skip_caps=True`` to skip the
     GetCapabilities round-trip — useful for cheap, throwaway connections in a
     parallel scan pool (``getrecords2`` does not need capabilities).
+
+    *endpoint* is typed in by the user, so it is screened before the fetch: any
+    public host is fine, but it must not resolve to an internal address.
     """
+    endpoint = validate_dataset_url(endpoint, label="CSW endpoint")
     return CatalogueServiceWeb(endpoint, timeout=timeout, skip_caps=skip_caps)
 
 
@@ -562,7 +566,7 @@ def search(
     *bbox* is ``[minx, miny, maxx, maxy]`` in *crs*. *start* / *stop* are
     datetime-like; both must be given to apply a temporal filter.
     """
-    csw = CatalogueServiceWeb(endpoint, timeout=timeout)
+    csw = CatalogueServiceWeb(validate_dataset_url(endpoint, label="CSW endpoint"), timeout=timeout)
     filter_list = build_filter(text=text, bbox=bbox, start=start, stop=stop, crs=crs)
     raw_records = _get_records(csw, filter_list, pagesize=pagesize, maxrecords=maxrecords)
     return [_to_record(r) for r in raw_records.values()]
