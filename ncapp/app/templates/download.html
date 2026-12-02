@@ -1,22 +1,72 @@
+{% import "_brand.html" as brand %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Download ready</title>
+    <title>Download ready — {{ brand_product }}</title>
     <style>
-        body { margin: 40px; font-family: sans-serif; color: #222; }
-        a.download { font-size: 1.4em; font-weight: bold; }
-        #time_left { font-family: monospace; font-size: 1.2em; }
+        {{ brand.styles() }}
+        .file {
+            display: flex;
+            align-items: center;
+            gap: .6rem;
+            margin: 0 0 1.25rem;
+            padding: .7rem .85rem;
+            border: 1px solid var(--line-color);
+            border-radius: 8px;
+            background: var(--background-color);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: .82rem;
+            overflow-wrap: anywhere;
+        }
+        a.download {
+            display: block;
+            padding: .8rem 1rem;
+            border-radius: 8px;
+            background: var(--header-background);
+            color: #fff;
+            text-align: center;
+            font-size: 1rem;
+            font-weight: 650;
+            text-decoration: none;
+        }
+        a.download:hover { filter: brightness(1.15); }
+        .expiry {
+            margin: 1.1rem 0 0;
+            padding-top: .9rem;
+            border-top: 1px solid var(--line-color);
+            font-size: .85rem;
+            color: var(--muted-color);
+            text-align: center;
+        }
+        #time_left { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 650; }
     </style>
 </head>
 <body>
-    <h1>Your download is ready</h1>
-    <p>
-        <!-- Served through the signed endpoint so expiry is enforced (no static mount). -->
-        <a class="download" href="{{ request.scope.root_path }}/file_results/{{ token }}" download>Download {{ filename }}</a>
-    </p>
-    <p>This link will expire in: <span id="time_left"></span></p>
+    {{ brand.header() }}
+    <div class="wrap">
+        <main class="card">
+            <h1>Your download is ready</h1>
+            <p>The file below contains exactly the data that was plotted, subset and resampled as you selected.</p>
+
+            <div class="file">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+                     stroke="var(--muted-color)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>
+                </svg>
+                <span>{{ filename }}</span>
+            </div>
+
+            {# Served through the signed endpoint so expiry is enforced (no static mount). #}
+            <a class="download" href="{{ request.scope.root_path }}/file_results/{{ token }}" download>
+                Download file
+            </a>
+
+            <p class="expiry">This link expires in <span id="time_left">—</span></p>
+        </main>
+    </div>
+    {{ brand.footer() }}
 
     <script>
         // Expiry instant reconstructed from the signed token's expiry (UTC).
@@ -31,7 +81,7 @@
             var hours = Math.floor((distance % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
             var minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
             var seconds = Math.floor((distance % (1000 * 60)) / 1000);
-            document.getElementById("time_left").innerHTML = hours + "h " + minutes + "m " + seconds + "s";
+            document.getElementById("time_left").textContent = hours + "h " + minutes + "m " + seconds + "s";
         }
         tick();  // render immediately, then update every second
         var timer = setInterval(tick, 1000);

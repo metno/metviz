@@ -33,14 +33,16 @@ sys.path.append("/app")
 
 from contextlib import asynccontextmanager
 
+import branding
 import download_api
 import uvicorn
 from bokeh.embed import server_document
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import AnyHttpUrl
 from signing import download_dir
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
 from utility import DatasetURLNotAllowed, FeatureType, FeatureTypeEnum, guess_feature_type_from_data
 
@@ -70,7 +72,10 @@ app = FastAPI(
     redoc_url=None if _DOCS_DISABLED else "/redoc",
     openapi_url=None if _DOCS_DISABLED else "/openapi.json",
 )
-templates = Jinja2Templates(directory="templates")
+# Anchored to this file, not the process CWD: a relative "templates" only
+# resolved because the container happens to set working_dir=/app.
+templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
+templates.env.globals.update(branding.template_globals())
 
 # Public embedding API: allow any origin. Credentials are intentionally
 # disabled — a wildcard origin with credentials is rejected by browsers and is
@@ -82,6 +87,38 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_STATUS_TITLES = {
+    404: ("notfound", "Page not found", "That address does not exist on this server. Check the link, or start again from a dataset."),
+    403: ("error", "Not available here", "This part of MetViz is not reachable from your network."),
+    405: ("error", "Not allowed", "That request method is not supported for this address."),
+}
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """Render HTTP errors as a page for browsers, keeping JSON for API clients.
+
+    Negotiated on Accept rather than returned unconditionally: /getFeatureType
+    and /process_data are called programmatically and their callers expect the
+    ``{"detail": ...}`` body.
+    """
+    if "text/html" not in request.headers.get("accept", ""):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
+    kind, title, message = _STATUS_TITLES.get(
+        exc.status_code, ("error", "Something went wrong", "MetViz could not complete that request.")
+    )
+    # exc.detail is our own text (route guards, validation), never the remote
+    # server's output, so it is safe to show and useful for a bad dataset URL.
+    detail = exc.detail if exc.status_code != 404 else None
+    return templates.TemplateResponse(
+        request,
+        "status.html",
+        {"kind": kind, "code": exc.status_code, "title": title, "message": message, "error": detail},
+        status_code=exc.status_code,
+    )
+
 
 # Async download/export pipeline: POST /process_data, GET /results/{token},
 # GET /file_results/{token}. See download_api.py.
@@ -95,7 +132,9 @@ def _embed_response(panel_url: str, url: str, render: bool, request: Request):
     script = server_document(url=panel_url, arguments={"url": url})
     if not render:
         return HTMLResponse(content=script, status_code=200)
-    return templates.TemplateResponse("index.html", {"request": request, "script": script})
+    # Request-first signature: the legacy (name, context) form still works on
+    # the pinned Starlette 0.41 but was removed in 1.x.
+    return templates.TemplateResponse(request, "index.html", {"script": script})
 
 
 @app.get("/TSP")

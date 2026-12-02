@@ -146,7 +146,11 @@ def test_file_expiry_from_mtime(signing, tmp_path):
 
 
 def test_landing_failed_export(tmp_path, monkeypatch):
-    """A FAILED export surfaces its reason on the landing page."""
+    """A FAILED export surfaces its reason, with a truthful status code.
+
+    It used to answer 200, so a browser following a download link saved the
+    error page under the export's .nc filename.
+    """
     monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
     import download_api
     import main
@@ -156,8 +160,9 @@ def test_landing_failed_export(tmp_path, monkeypatch):
     monkeypatch.setattr(download_api, "read_status", lambda _t: {"status": "FAILED", "error": "boom"})
 
     resp = TestClient(main.app).get("/results/whatever")
-    assert resp.status_code == 200
-    assert "Export failed: boom" in resp.text
+    assert resp.status_code == 500
+    assert "boom" in resp.text
+    assert "The export failed" in resp.text
 
 
 def test_landing_processing_when_file_absent(tmp_path, monkeypatch):
@@ -354,3 +359,116 @@ def test_process_data_accepts_external_opendap_host(tmp_path, monkeypatch):
         headers={"X-Api-Key": "test-secret"},
     )
     assert resp.status_code == 201
+
+
+def test_404_renders_a_page_for_browsers_and_json_for_clients(tmp_path, monkeypatch):
+    """The error page is negotiated: API callers must keep the JSON contract."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import main
+    from fastapi.testclient import TestClient
+
+    client = TestClient(main.app)
+
+    api = client.get("/no-such-path", headers={"Accept": "application/json"})
+    assert api.status_code == 404
+    assert api.headers["content-type"].startswith("application/json")
+    assert api.json() == {"detail": "Not Found"}
+
+    page = client.get("/no-such-path", headers={"Accept": "text/html,application/xhtml+xml"})
+    assert page.status_code == 404
+    assert page.headers["content-type"].startswith("text/html")
+    assert "Page not found" in page.text
+    assert "<svg" in page.text
+
+
+def test_validation_error_page_keeps_the_detail(tmp_path, monkeypatch):
+    """A rejected dataset URL should say why, in both representations."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import main
+    from fastapi.testclient import TestClient
+
+    client = TestClient(main.app)
+    url = "/getFeatureType?url=http://127.0.0.1/x.nc"
+
+    api = client.get(url, headers={"Accept": "application/json"})
+    assert api.status_code == 400
+    assert "blocked address" in api.json()["detail"]
+
+    page = client.get(url, headers={"Accept": "text/html"})
+    assert page.status_code == 400
+    assert "blocked address" in page.text
+
+
+def test_expired_download_is_gone_not_ok(tmp_path, monkeypatch):
+    """An expired link must answer 410, not 200 with an HTML body.
+
+    Expiry is driven by file_expiry (mtime + TTL), not by the signature:
+    filename_from_token deliberately does not check max_age, so the handlers
+    never see SignatureExpired.
+    """
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import datetime as dt
+
+    import download_api
+    import main
+    from fastapi.testclient import TestClient
+
+    (tmp_path / "old.nc").write_bytes(b"DATA")
+    monkeypatch.setattr(download_api, "filename_from_token", lambda _t: "old.nc")
+    monkeypatch.setattr(download_api, "read_status", lambda _t: {"status": "SUCCESS"})
+    monkeypatch.setattr(
+        download_api, "file_expiry", lambda _p: dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
+    )
+
+    resp = TestClient(main.app).get("/results/whatever")
+    assert resp.status_code == 410
+    assert "expired" in resp.text.lower()
+    # The expired file is removed on the way out.
+    assert not (tmp_path / "old.nc").exists()
+
+
+def test_invalid_token_is_not_found(tmp_path, monkeypatch):
+    """A tampered token is a 404, and must not echo a 200."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import download_api
+    import main
+    from fastapi.testclient import TestClient
+
+    def _raise(_t):
+        raise BadSignature("bad sig")
+
+    monkeypatch.setattr(download_api, "filename_from_token", _raise)
+    resp = TestClient(main.app).get("/results/whatever")
+    assert resp.status_code == 404
+    assert "not valid" in resp.text.lower()
+
+
+def test_branding_degrades_without_the_logo_asset(monkeypatch, tmp_path):
+    """A deployment without /assets must still render, just type-only.
+
+    Patches the module attribute rather than reloading, so the real logo is
+    not left unloaded for the rest of the session.
+    """
+    import branding
+
+    monkeypatch.setattr(branding, "_ASSETS_DIR", tmp_path / "absent")
+    assert branding._logo_data_uri() is None
+
+    monkeypatch.setattr(branding, "LOGO_DATA_URI", None)
+    globals_ = branding.template_globals()
+    assert globals_["brand_logo"] is None
+    # The licence details never depend on the asset.
+    assert globals_["brand_license"] == "GNU GPL v3.0"
+    assert globals_["brand_source_url"] == "https://github.com/metno/metviz"
+
+
+def test_pages_carry_licence_copyright_and_source(tmp_path, monkeypatch):
+    """Every served page advertises the licence, copyright and repository."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    import main
+    from fastapi.testclient import TestClient
+
+    page = TestClient(main.app).get("/no-such-path", headers={"Accept": "text/html"})
+    assert page.status_code == 404
+    for expected in ("Arctic Data Centre", "MET Norway", "GNU GPL v3.0", "Copyright", "github.com/metno/metviz"):
+        assert expected in page.text, expected

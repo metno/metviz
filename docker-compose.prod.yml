@@ -160,6 +160,8 @@ services:
       - ./ncapp/app:/app
       - ./metviz/common:/opt/metviz/common
       - download-data:/data/Download
+      # Brand assets, read-only: branding.py inlines the logo at import.
+      - ./metviz/assets:/assets:ro
     # No --root-path: app now lives at the domain root, not under /api.
     command: >
       sh -c 'exec uvicorn main:app --host 0.0.0.0 --port 8000

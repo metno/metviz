@@ -1,0 +1,116 @@
+{#
+  Shared brand header and licence footer.
+
+  Colours mirror metviz/assets/custom_index.html so these pages look like part
+  of the same product (--header-background #003366 and friends). Included with
+  {% include %} rather than inherited, so each page keeps its own <head>.
+#}
+{% macro styles() %}
+    :root {
+        --header-background: #003366;
+        --header-text: #ffffff;
+        --background-color: #f8f9fa;
+        --card-background: #ffffff;
+        --text-color: #333333;
+        --muted-color: #5b6b7c;
+        --line-color: #e3e8ee;
+        --link-color: #005499;
+        --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .06);
+    }
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --background-color: #1a1a1a;
+            --card-background: #16202b;
+            --text-color: #ecf0f1;
+            --muted-color: #9aabbd;
+            --line-color: #34495e;
+            --link-color: #7fb3e3;
+            --shadow: none;
+        }
+    }
+    * { box-sizing: border-box; }
+    body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        background: var(--background-color);
+        color: var(--text-color);
+        font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+    }
+    .brand-bar {
+        width: 100%;
+        background: var(--header-background);
+        color: var(--header-text);
+        display: flex;
+        align-items: center;
+        gap: .7rem;
+        padding: .7rem 1.1rem;
+    }
+    .brand-bar img { width: 34px; height: 34px; border-radius: 4px; display: block; }
+    .brand-names { display: flex; flex-direction: column; line-height: 1.2; }
+    .brand-product { font-size: 1.02rem; font-weight: 650; letter-spacing: .01em; }
+    .brand-org { font-size: .74rem; opacity: .82; }
+    .wrap {
+        flex: 1;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+    }
+    .card {
+        width: 100%;
+        max-width: 32rem;
+        background: var(--card-background);
+        border: 1px solid var(--line-color);
+        border-radius: 14px;
+        box-shadow: var(--shadow);
+        padding: 2rem;
+    }
+    .card h1 { margin: 0 0 .5rem; font-size: 1.4rem; line-height: 1.25; font-weight: 650; }
+    .card p { margin: 0 0 .75rem; color: var(--muted-color); }
+    .site-footer {
+        width: 100%;
+        max-width: 48rem;
+        padding: 1rem 1.5rem 1.75rem;
+        text-align: center;
+        font-size: .78rem;
+        line-height: 1.7;
+        color: var(--muted-color);
+    }
+    .site-footer a { color: var(--link-color); text-decoration: none; }
+    .site-footer a:hover { text-decoration: underline; }
+    .site-footer .sep { opacity: .45; margin: 0 .45rem; }
+{% endmacro %}
+
+{% macro header() %}
+<header class="brand-bar">
+    {% if brand_logo %}<img src="{{ brand_logo }}" alt="{{ brand_product }} logo" width="34" height="34">{% endif %}
+    <span class="brand-names">
+        <span class="brand-product">{{ brand_product }}</span>
+        <span class="brand-org">{{ brand_org }}</span>
+    </span>
+</header>
+{% endmacro %}
+
+{% macro footer() %}
+<footer class="site-footer">
+    <div>
+        MetViz — {{ brand_product }},
+        <a href="{{ brand_org_url }}" rel="noopener">{{ brand_org }}</a>
+    </div>
+    <div>
+        {{ brand_copyright }}<span class="sep">·</span>Licensed under
+        <a href="{{ brand_license_url }}" rel="noopener license">{{ brand_license }}</a>
+        <span class="sep">·</span>
+        <a href="{{ brand_source_url }}" rel="noopener">Source code</a>
+    </div>
+    <div>
+        This program comes with ABSOLUTELY NO WARRANTY. It is free software, and you are
+        welcome to redistribute it under the terms of the {{ brand_license }}.
+    </div>
+</footer>
+{% endmacro %}

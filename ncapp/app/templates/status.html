@@ -1,0 +1,74 @@
+{% import "_brand.html" as brand %}
+{#
+  Shared landing page for 404s and failed/expired downloads.
+
+  Self-contained on purpose: there is no static mount, so the page cannot
+  reference external CSS, fonts or images. `kind` selects the glyph
+  ("notfound", "expired" or "error"); everything else is plain text.
+#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }} — {{ brand_product }}</title>
+    <style>
+        {{ brand.styles() }}
+        .card { text-align: center; max-width: 30rem; }
+        svg.art { display: block; margin: 0 auto .25rem; }
+        .code {
+            font-variant-numeric: tabular-nums;
+            letter-spacing: .14em;
+            text-transform: uppercase;
+            font-size: .72rem;
+            font-weight: 600;
+            color: var(--muted-color);
+        }
+        .detail {
+            margin: 1.1rem 0 0;
+            padding: .7rem .85rem;
+            border: 1px solid var(--line-color);
+            border-radius: 8px;
+            background: var(--background-color);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: .78rem;
+            color: var(--muted-color);
+            text-align: left;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+    </style>
+</head>
+<body>
+    {{ brand.header() }}
+    <div class="wrap">
+        <main class="card">
+            {# One cloud, three badges: keeps the artwork consistent across states. #}
+            <svg class="art" width="112" height="84" viewBox="0 0 112 84" role="img"
+                 aria-label="{{ title }}" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M31 62h49a16 16 0 0 0 1.4-31.9A23 23 0 0 0 37.6 26A15 15 0 0 0 31 62Z"
+                      stroke="var(--line-color)" stroke-width="2.5" fill="var(--background-color)"/>
+                <path d="M22 70h26M58 70h14M80 70h10"
+                      stroke="var(--line-color)" stroke-width="2.5" stroke-linecap="round"/>
+                {% if kind == "expired" %}
+                <circle cx="56" cy="44" r="13" stroke="var(--link-color)" stroke-width="2.5" fill="var(--card-background)"/>
+                <path d="M56 37v7.5l5 3" stroke="var(--link-color)" stroke-width="2.5" stroke-linecap="round"/>
+                {% elif kind == "notfound" %}
+                <circle cx="53" cy="41" r="11" stroke="var(--link-color)" stroke-width="2.5" fill="var(--card-background)"/>
+                <path d="M61 49l7 7" stroke="var(--link-color)" stroke-width="2.5" stroke-linecap="round"/>
+                {% else %}
+                <circle cx="56" cy="44" r="13" stroke="var(--link-color)" stroke-width="2.5" fill="var(--card-background)"/>
+                <path d="M56 37.5v8" stroke="var(--link-color)" stroke-width="2.5" stroke-linecap="round"/>
+                <circle cx="56" cy="50.5" r="1.6" fill="var(--link-color)"/>
+                {% endif %}
+            </svg>
+
+            {% if code %}<div class="code">Error {{ code }}</div>{% endif %}
+            <h1>{{ title }}</h1>
+            <p>{{ message }}</p>
+            {% if error %}<pre class="detail">{{ error }}</pre>{% endif %}
+        </main>
+    </div>
+    {{ brand.footer() }}
+</body>
+</html>
