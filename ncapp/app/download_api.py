@@ -30,12 +30,13 @@ failures are recorded in Redis (``worker.read_status``) and surfaced here.
 
 from __future__ import annotations
 
+import hmac
 import os
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature
@@ -50,6 +51,15 @@ from signing import (
 from worker import process_data, read_status
 
 router = APIRouter()
+
+_PROCESS_DATA_SECRET: str = os.environ.get("PROCESS_DATA_SECRET", "")
+
+
+def _require_api_key(x_api_key: str = Header(..., alias="X-Api-Key")) -> None:
+    if not _PROCESS_DATA_SECRET:
+        raise HTTPException(status_code=503, detail="PROCESS_DATA_SECRET is not configured")
+    if not hmac.compare_digest(x_api_key, _PROCESS_DATA_SECRET):
+        raise HTTPException(status_code=401, detail="Invalid API key")
 
 _TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "templates")
 templates = Jinja2Templates(directory=_TEMPLATE_DIR)
@@ -81,7 +91,7 @@ def _download_label(config: dict) -> str:
     return f"{base}_{var_part}" if var_part else base
 
 
-@router.post("/process_data", status_code=201, response_model=TaskResponse)
+@router.post("/process_data", status_code=201, response_model=TaskResponse, dependencies=[Depends(_require_api_key)])
 def enqueue_process_data(
     payload: DatasetConfig = Body(..., examples=[DatasetConfig.model_config["json_schema_extra"]["example"]]),
 ):

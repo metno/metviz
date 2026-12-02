@@ -25,6 +25,7 @@ misconfigured deployment fails loudly (HTTP 503) instead of silently routing to
 the wrong server.
 """
 
+import logging
 import os
 import sys
 
@@ -41,7 +42,9 @@ from fastapi.templating import Jinja2Templates
 from pydantic import AnyHttpUrl
 from signing import download_dir
 from starlette.middleware.cors import CORSMiddleware
-from utility import FeatureType, FeatureTypeEnum, guess_feature_type_from_data
+from utility import DatasetURLNotAllowed, FeatureType, FeatureTypeEnum, guess_feature_type_from_data
+
+logger = logging.getLogger(__name__)
 
 PANEL_TSP_URL: str = os.environ.get("PANEL_TSP_URL", "")
 PANEL_TRJ_URL: str = os.environ.get("PANEL_TRJ_URL", "")
@@ -54,11 +57,18 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+# Set DISABLE_API_DOCS=1 in production: the schema documents /process_data and
+# its field constraints, which is a map of the write surface for an attacker.
+_DOCS_DISABLED = os.environ.get("DISABLE_API_DOCS", "").lower() in ("1", "true", "yes")
+
 app = FastAPI(
     title="METAPI",
     description="Prototype API to render NetCDF Data [TS, TSP, TRJ] using Panel and Bokeh",
     version="0.0.1",
     lifespan=lifespan,
+    docs_url=None if _DOCS_DISABLED else "/docs",
+    redoc_url=None if _DOCS_DISABLED else "/redoc",
+    openapi_url=None if _DOCS_DISABLED else "/openapi.json",
 )
 templates = Jinja2Templates(directory="templates")
 
@@ -129,8 +139,14 @@ async def get_feature_type(url: AnyHttpUrl = Query(..., description="Enter a val
     """Return the CF ``featureType`` advertised by the dataset at *url*."""
     try:
         return {"feature_type": guess_feature_type_from_data(url)}
+    except DatasetURLNotAllowed as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
-        return HTMLResponse(status_code=423, content=str(exc))
+        # The underlying exception text is not echoed: it carries the remote
+        # server's error output, which turns this endpoint into a probe for
+        # whatever host the caller named.
+        logger.warning("getFeatureType could not open the dataset: %s", exc)
+        return HTMLResponse(status_code=423, content="URL cannot be opened as an OPeNDAP dataset")
 
 
 @app.get("/metviz")

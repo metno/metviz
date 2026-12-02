@@ -30,6 +30,11 @@ from pathlib import Path
 import pytest
 from itsdangerous import BadSignature, SignatureExpired
 
+# An IP literal, not a hostname: validate_dataset_url resolves hostnames to
+# screen out internal addresses, and these tests must run offline. 93.184.216.34
+# is public and outside every blocked range.
+TEST_URL = "https://93.184.216.34/thredds/dodsC/x.nc"
+
 
 @pytest.fixture
 def signing(tmp_path, monkeypatch):
@@ -224,11 +229,14 @@ def test_process_data_returns_token(tmp_path, monkeypatch):
             return _FakeTask()
 
     monkeypatch.setattr(download_api, "process_data", _FakeProcess)
+    # Read at import time, so patch the attribute rather than the env var.
+    monkeypatch.setattr(download_api, "_PROCESS_DATA_SECRET", "test-secret")
 
     client = TestClient(main.app)
     resp = client.post(
         "/process_data",
-        json={"url": "http://example/x.nc", "variables": ["t"], "output_format": "nc"},
+        json={"url": TEST_URL, "variables": ["t"], "output_format": "nc"},
+        headers={"X-Api-Key": "test-secret"},
     )
     assert resp.status_code == 201
     body = resp.json()
@@ -239,3 +247,110 @@ def test_process_data_returns_token(tmp_path, monkeypatch):
 
     recovered, _ = signing_mod.unsign_token(body["download_token"])
     assert recovered == body["filename"]
+
+
+def test_process_data_rejects_bad_api_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    monkeypatch.setenv("DOWNLOAD_SIGNING_KEY", "test-key")
+    import download_api
+    import main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(download_api, "_PROCESS_DATA_SECRET", "test-secret")
+    client = TestClient(main.app)
+    payload = {"url": TEST_URL, "variables": ["t"], "output_format": "nc"}
+
+    assert client.post("/process_data", json=payload).status_code == 422
+    assert client.post("/process_data", json=payload, headers={"X-Api-Key": "wrong"}).status_code == 401
+
+
+def test_process_data_rejects_traversal_output_format(tmp_path, monkeypatch):
+    """output_format becomes the filename extension, so it must not escape the dir."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    monkeypatch.setenv("DOWNLOAD_SIGNING_KEY", "test-key")
+    import download_api
+    import main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(download_api, "_PROCESS_DATA_SECRET", "test-secret")
+    client = TestClient(main.app)
+
+    for bad in ("/../../../app/worker.py", "../../etc/cron.d/x", "nc/../../x"):
+        resp = client.post(
+            "/process_data",
+            json={"url": TEST_URL, "variables": ["t"], "output_format": bad},
+            headers={"X-Api-Key": "test-secret"},
+        )
+        assert resp.status_code == 422, bad
+
+
+def test_new_filename_neutralises_traversal():
+    """Defence in depth: the builder itself must not emit an escaping name."""
+    import signing as signing_mod
+
+    name = signing_mod.new_filename("/../../../app/worker.py", "label")
+    assert "/" not in name
+    assert ".." not in name
+    assert name.count(".") == 1
+
+
+def test_process_data_rejects_internal_source_url(tmp_path, monkeypatch):
+    """The payload url reaches xr.open_dataset, so internal targets are rejected.
+
+    Every case uses an IP literal or a non-http scheme, so no DNS lookup is
+    needed and the test stays offline.
+    """
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    monkeypatch.setenv("DOWNLOAD_SIGNING_KEY", "test-key")
+    import download_api
+    import main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(download_api, "_PROCESS_DATA_SECRET", "test-secret")
+    client = TestClient(main.app)
+
+    for bad in (
+        "/data/Download/other.nc",  # local path: xarray opens these too
+        "file:///etc/passwd",
+        "http://127.0.0.1:8000/process_data",
+        "http://10.242.1.5:8080/admin",  # met internal
+        "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data/",  # cloud metadata
+        "https://thredds.met.no@127.0.0.1/x.nc",  # userinfo, not the host
+    ):
+        resp = client.post(
+            "/process_data",
+            json={"url": bad, "variables": ["t"], "output_format": "nc"},
+            headers={"X-Api-Key": "test-secret"},
+        )
+        assert resp.status_code == 422, bad
+
+
+def test_process_data_accepts_external_opendap_host(tmp_path, monkeypatch):
+    """Harvested external catalogues must keep working: no host allowlist."""
+    monkeypatch.setenv("TSPLOT_DOWNLOAD", str(tmp_path))
+    monkeypatch.setenv("DOWNLOAD_SIGNING_KEY", "test-key")
+    # 93.184.216.34 is public and outside every blocked range; an IP literal
+    # keeps this offline.
+    import download_api
+    import main
+    from fastapi.testclient import TestClient
+
+    class _FakeTask:
+        id = "fake-task-id"
+        status = "PENDING"
+
+    class _FakeProcess:
+        @staticmethod
+        def delay(_config):
+            return _FakeTask()
+
+    monkeypatch.setattr(download_api, "process_data", _FakeProcess)
+    monkeypatch.setattr(download_api, "_PROCESS_DATA_SECRET", "test-secret")
+
+    resp = TestClient(main.app).post(
+        "/process_data",
+        json={"url": "https://93.184.216.34/thredds/dodsC/x.nc", "variables": ["t"], "output_format": "nc"},
+        headers={"X-Api-Key": "test-secret"},
+    )
+    assert resp.status_code == 201
