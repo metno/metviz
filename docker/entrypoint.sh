@@ -8,6 +8,17 @@ if [ -n "${PANEL_PREFIX}" ]; then
   PREFIX_ARG="--prefix ${PANEL_PREFIX}"
 fi
 
+# Hot reload is opt-in, and must stay off in production.
+#
+# The apps are served straight out of a git checkout, so --autoreload makes
+# Panel watch that tree: a pull or a branch switch reloads the apps mid-flight,
+# possibly on half-updated files, with no deploy step. Set PANEL_AUTORELOAD=1
+# in dev, where that is the point.
+AUTORELOAD_ARG=""
+case "${PANEL_AUTORELOAD}" in
+  1|true|TRUE|yes|YES) AUTORELOAD_ARG="--autoreload" ;;
+esac
+
 # WebSocket origin allow-list. PANEL_ALLOW_ORIGIN may hold several space-
 # separated hosts; each becomes its own --allow-websocket-origin flag. Default
 # '*' allows any origin (dev/VPN). In production pin to the public host(s), e.g.:
@@ -76,5 +87,5 @@ fi
 # X-Forwarded-Proto/Host (so it emits wss:// + the public host). The allowed
 # WebSocket origin defaults to '*' (dev/VPN); in production set
 # PANEL_ALLOW_ORIGIN to the public host, e.g. metviz.metsis-dev.k8s.met.no.
-panel serve ${PREFIX_ARG} --use-xheaders --autoreload --port ${PORT} --cookie-secret my_super_safe_cookie_secret --address 0.0.0.0 --log-level ${LOG_LEVEL} --index /assets/custom_index.html --static-dirs assets=/assets ${CDN_STATIC_ARG} ${ORIGIN_ARGS}  /TSP /TRJ /Catalog /OGC_client --index-titles /TSP="NC-Visualization Tool" /TRJ="Trajectory" /Catalog="Search Catalog" /OGC_client="OGC Client"
+panel serve ${PREFIX_ARG} --use-xheaders ${AUTORELOAD_ARG} --port ${PORT} --cookie-secret my_super_safe_cookie_secret --address 0.0.0.0 --log-level ${LOG_LEVEL} --index /assets/custom_index.html --static-dirs assets=/assets ${CDN_STATIC_ARG} ${ORIGIN_ARGS}  /TSP /TRJ /Catalog /OGC_client --index-titles /TSP="NC-Visualization Tool" /TRJ="Trajectory" /Catalog="Search Catalog" /OGC_client="OGC Client"
 # /OGC_client="OGC Client" /daily="Sea Ice Daily" /monthly="Sea Ice Monthly" /monthlymod="Sea Ice Model" /anymap="Anymap"

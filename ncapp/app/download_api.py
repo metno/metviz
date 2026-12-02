@@ -63,7 +63,10 @@ def _require_api_key(x_api_key: str = Header(..., alias="X-Api-Key")) -> None:
         raise HTTPException(status_code=401, detail="Invalid API key")
 
 _TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "templates")
+# Same reasoning as main.TEMPLATE_AUTO_RELOAD: the working tree must not
+# be live for a running container.
 templates = Jinja2Templates(directory=_TEMPLATE_DIR)
+templates.env.auto_reload = os.environ.get("TEMPLATE_AUTO_RELOAD", "").lower() in ("1", "true", "yes")
 templates.env.globals.update(branding.template_globals())
 
 # Content type by output extension, so the browser/OS recognises the file
