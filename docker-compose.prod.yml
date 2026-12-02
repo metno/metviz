@@ -93,6 +93,9 @@ services:
       LOG_LEVEL: 'info'
       PANEL_PREFIX: '${PANEL_PREFIX:-/panel}'
       PANEL_ALLOW_ORIGIN: '${PANEL_ALLOW_ORIGIN:-*}'
+      # Points Panel's CDN_DIST at the mirror the entrypoint builds from the
+      # installed package, so no page fetches from cdn.holoviz.org.
+      PANEL_CDN_ROOT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/panel-cdn/'
       TSPLOT_DOWNLOAD: '/tspt/Download'
       PROCESSING_ENDPOINT: 'http://ncapp:8000'
       DOWNLOAD_ENDPOINT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}'
@@ -134,7 +137,7 @@ services:
       # reachable; the two private apps are carved out by the router above.
       # Static assets: public and CORS-enabled, so an embedding site can load
       # them. Higher priority than the /panel router below.
-      - "traefik.http.routers.panel-static.rule=Host(`metviz.met.no`) && (PathPrefix(`/panel/static`) || PathPrefix(`/panel/assets`))"
+      - "traefik.http.routers.panel-static.rule=Host(`metviz.met.no`) && (PathPrefix(`/panel/static`) || PathPrefix(`/panel/assets`) || PathPrefix(`/panel/panel-cdn`))"
       - traefik.http.routers.panel-static.entrypoints=websecure
       - traefik.http.routers.panel-static.tls.certresolver=le
       - traefik.http.routers.panel-static.priority=260
