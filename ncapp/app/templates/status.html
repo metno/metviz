@@ -1,4 +1,5 @@
 {% import "_brand.html" as brand %}
+{% set b = brand_for(request) %}
 {#
   Shared landing page for 404s and failed/expired downloads.
 
@@ -11,9 +12,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ title }} — {{ brand_product }}</title>
+    <title>{{ title }} — {{ b.product }}</title>
     <style>
-        {{ brand.styles() }}
+        {{ brand.styles(b) }}
         .card { text-align: center; max-width: 30rem; }
         svg.art { display: block; margin: 0 auto .25rem; }
         .code {
@@ -40,7 +41,7 @@
     </style>
 </head>
 <body>
-    {{ brand.header() }}
+    {{ brand.header(b) }}
     <div class="wrap">
         <main class="card">
             {# One cloud, three badges: keeps the artwork consistent across states. #}
@@ -69,6 +70,6 @@
             {% if error %}<pre class="detail">{{ error }}</pre>{% endif %}
         </main>
     </div>
-    {{ brand.footer() }}
+    {{ brand.footer(b) }}
 </body>
 </html>

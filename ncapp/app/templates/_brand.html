@@ -1,20 +1,23 @@
 {#
-  Shared brand header and licence footer.
+  Shared brand header, styles and licence footer.
 
-  Colours mirror metviz/assets/custom_index.html so these pages look like part
-  of the same product (--header-background #003366 and friends). Included with
-  {% include %} rather than inherited, so each page keeps its own <head>.
+  Each macro takes the Brand resolved for the request (see branding.py), so a
+  page embedded by a different site carries that site's name, logo and colours.
+  Use as:  {% set b = brand_for(request) %}  then  {{ brand.header(b) }}
+
+  The neutral tokens below mirror metviz/assets/custom_index.html so MetViz's
+  own pages look like one product; only the brand-specific values are injected.
 #}
-{% macro styles() %}
+{% macro styles(b) %}
     :root {
-        --header-background: #003366;
-        --header-text: #ffffff;
+        --header-background: {{ b.color('header_background') }};
+        --header-text: {{ b.color('header_text') }};
+        --link-color: {{ b.color('link') }};
         --background-color: #f8f9fa;
         --card-background: #ffffff;
         --text-color: #333333;
         --muted-color: #5b6b7c;
         --line-color: #e3e8ee;
-        --link-color: #005499;
         --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .06);
     }
     @media (prefers-color-scheme: dark) {
@@ -24,7 +27,7 @@
             --text-color: #ecf0f1;
             --muted-color: #9aabbd;
             --line-color: #34495e;
-            --link-color: #7fb3e3;
+            --link-color: {{ b.color('link_dark') }};
             --shadow: none;
         }
     }
@@ -86,21 +89,23 @@
     .site-footer .sep { opacity: .45; margin: 0 .45rem; }
 {% endmacro %}
 
-{% macro header() %}
+{% macro header(b) %}
 <header class="brand-bar">
-    {% if brand_logo %}<img src="{{ brand_logo }}" alt="{{ brand_product }} logo" width="34" height="34">{% endif %}
+    {% if b.logo_data_uri %}
+    <img src="{{ b.logo_data_uri }}" alt="{{ b.product }} logo" width="34" height="34">
+    {% endif %}
     <span class="brand-names">
-        <span class="brand-product">{{ brand_product }}</span>
-        <span class="brand-org">{{ brand_org }}</span>
+        <span class="brand-product">{{ b.product }}</span>
+        <span class="brand-org">{{ b.org }}</span>
     </span>
 </header>
 {% endmacro %}
 
-{% macro footer() %}
+{% macro footer(b) %}
 <footer class="site-footer">
     <div>
-        MetViz — {{ brand_product }},
-        <a href="{{ brand_org_url }}" rel="noopener">{{ brand_org }}</a>
+        MetViz — {{ b.product }},
+        <a href="{{ b.org_url }}" rel="noopener">{{ b.org }}</a>
     </div>
     <div>
         {{ brand_copyright }}<span class="sep">·</span>Licensed under

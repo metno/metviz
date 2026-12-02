@@ -1,12 +1,13 @@
 {% import "_brand.html" as brand %}
+{% set b = brand_for(request) %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Download ready — {{ brand_product }}</title>
+    <title>Download ready — {{ b.product }}</title>
     <style>
-        {{ brand.styles() }}
+        {{ brand.styles(b) }}
         .file {
             display: flex;
             align-items: center;
@@ -44,7 +45,7 @@
     </style>
 </head>
 <body>
-    {{ brand.header() }}
+    {{ brand.header(b) }}
     <div class="wrap">
         <main class="card">
             <h1>Your download is ready</h1>
@@ -66,7 +67,7 @@
             <p class="expiry">This link expires in <span id="time_left">—</span></p>
         </main>
     </div>
-    {{ brand.footer() }}
+    {{ brand.footer(b) }}
 
     <script>
         // Expiry instant reconstructed from the signed token's expiry (UTC).
