@@ -34,6 +34,7 @@ sys.path.append("/app")
 from contextlib import asynccontextmanager
 
 import branding
+import csp_report
 import download_api
 import uvicorn
 from bokeh.embed import server_document
@@ -135,6 +136,13 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 # Async download/export pipeline: POST /process_data, GET /results/{token},
 # GET /file_results/{token}. See download_api.py.
 app.include_router(download_api.router)
+
+# POST /csp-report: where the browsers of real users deliver content-security
+# policy violation reports. The policy is sent report-only, so these say what
+# an enforcing policy would break before it breaks it. Public and
+# unauthenticated by necessity (the reporter is a browser, on sixteen other
+# sites), so the route is capped and never raises. See csp_report.py.
+app.include_router(csp_report.router)
 
 
 def _embed_response(panel_url: str, url: str, render: bool, request: Request):

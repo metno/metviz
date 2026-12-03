@@ -70,7 +70,9 @@ services:
       # X-Frame-Options is intentionally absent: this app is embedded in iframes,
       # and the header has no working allowlist (ALLOW-FROM is unsupported).
       # Framing is restricted via CSP frame-ancestors below instead.
-      # The rest of CSP is deferred: Bokeh/Panel CDN sources need auditing first.
+      # The audit that the rest of CSP was once deferred pending is done:
+      # PLANNING/TODO_security_audit.md §4 (finding F9) and D-002. The policy
+      # it produced is the report-only header below.
       - traefik.http.middlewares.secure-headers.headers.stsSeconds=31536000
       - traefik.http.middlewares.secure-headers.headers.stsIncludeSubdomains=true
       - traefik.http.middlewares.secure-headers.headers.contentTypeNosniff=true
@@ -82,6 +84,48 @@ services:
       - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=frame-ancestors ${FRAME_ANCESTORS:-'self' https://*.met.no}"
       # Drop the upstream "server: uvicorn" fingerprint.
       - traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Server=
+      # The contentSecurityPolicy label above is the ENFORCING header, and
+      # frame-ancestors is all it carries. #19 rewrites that exact value to
+      # cover all ten embedding origins; this session does not touch it, nor
+      # the comment on it, so the two merge cleanly in either order.
+      #
+      # This is the REST of the policy (audit F9), as D-002 defines it: the browser
+      # may reach our own origin and exactly two third-party hosts. Until
+      # this existed, the self-hosting work of #17 and b8ae819 was not
+      # enforced at all - a reintroduced CDN reference would have worked
+      # fine and nobody would have seen it. "Zero external origin" was a
+      # property of the code, not a rule the browser kept.
+      #
+      # SENT REPORT-ONLY, AND THAT IS THE WHOLE POINT. A real CSP breaks
+      # pages in the browser, and curl does not evaluate CSP, so all five of
+      # deploy.sh's health checks would pass against a policy that blanks
+      # every page on all sixteen embedding sites. Report-only cannot block
+      # anything; the reports say what the enforcing version WOULD break, on
+      # real traffic, before it breaks it. seq-I4-enforce-limits (audit
+      # WP-7) flips it, on those reports plus the owner's browser check.
+      #
+      # It is a SEPARATE header from the enforcing one above, not an
+      # extension of it, because frame-ancestors is ignored in report-only
+      # mode: folding the two together would silently un-embed all ten
+      # embedding origins.
+      #
+      # 'unsafe-inline' in script-src and style-src is a real weakening, and
+      # it is written here rather than left implied (the audit plan's rule
+      # 3): Bokeh and Panel emit inline <script> and <style> blocks, so the
+      # policy cannot hold without it today. Fixing that means nonces from
+      # Bokeh, which is upstream work.
+      #
+      # 'unsafe-eval' is deliberately ABSENT even though Bokeh may want it.
+      # That is what the report-only soak is for: if it is needed, the
+      # reports will say so, and WP-7 adds it knowingly instead of us
+      # guessing now.
+      - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicyReportOnly=default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://wms.gebco.net; connect-src 'self' wss://${PUBLIC_HOST}; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri /csp-report; report-to csp-endpoint"
+      # Names the endpoint that "report-to csp-endpoint" above points at.
+      # report-uri is the deprecated-but-universally-supported path and
+      # report-to the current one, so both ship: between them they cover
+      # every browser that embeds us. The route is in ncapp
+      # (ncapp/app/csp_report.py) and is published on the api-public router.
+      - 'traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Reporting-Endpoints=csp-endpoint="${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/csp-report"'
       # met networks allowed to reach the internal-only routes.
       #
       # INERT (0.0.0.0/0) BY DEFAULT, AND IT CANNOT BE FIXED HERE. This host
@@ -249,7 +293,15 @@ services:
       # PUBLIC: /TSP and /TRJ are browser entry points; /results is the download
       # landing page and /file_results serves the bytes, so both must be open or
       # downloads break for everyone.
-      - "traefik.http.routers.api-public.rule=Host(`metviz.met.no`) && (PathPrefix(`/TSP`) || PathPrefix(`/TRJ`) || PathPrefix(`/results`) || PathPrefix(`/file_results`))"
+      #
+      # /csp-report receives content-security-policy violation reports, which
+      # are sent by the browsers of real users on the public internet, from
+      # pages embedded on all sixteen sites. It MUST stay on this router and
+      # not fall through to the met-nets catch-all, or the report-only soak
+      # that seq-I4-enforce-limits depends on collects nothing from anyone
+      # outside MET - which is most of the traffic the soak exists to see.
+      # seq-I2-real-client-ips: this is why.
+      - "traefik.http.routers.api-public.rule=Host(`metviz.met.no`) && (PathPrefix(`/TSP`) || PathPrefix(`/TRJ`) || PathPrefix(`/results`) || PathPrefix(`/file_results`) || PathPrefix(`/csp-report`))"
       - traefik.http.routers.api-public.entrypoints=websecure
       - traefik.http.routers.api-public.tls.certresolver=le
       - traefik.http.routers.api-public.priority=200
