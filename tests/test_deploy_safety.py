@@ -39,6 +39,16 @@ import re
 
 import pytest
 
+# D-002's declared-origin set, from the one place that holds it rather than
+# copied. Only its KEYS are read — the hosts — never its reason strings.
+# §5.1 of the audit plan asks for exactly this: "the design makes
+# that set a single named thing that both the enforcement and the test read,
+# so they cannot disagree". test_external_origins.py (audit WP-1,
+# seq-V1-declared-origins) walks the shipped assets for undeclared hosts;
+# this file checks the CSP that enforces the same set at the edge. A second
+# copy of the list here is how the two would drift apart.
+from test_external_origins import DECLARED_ORIGINS as _D_002
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -214,3 +224,161 @@ def test_every_service_rotates_its_logs(service):
     assert "driver: json-file" in block, service
     assert re.search(r'max-size: "\d+[kmg]"', block), service
     assert re.search(r'max-file: "\d+"', block), service
+
+
+# --------------------------------------------------------------------------
+# The content-security policy (audit F9, D-002). Two separate headers, and
+# the distinction is the whole safety property of this step:
+#
+#   contentSecurityPolicy            enforcing, frame-ancestors ONLY
+#   contentSecurityPolicyReportOnly  the rest of the policy, blocking nothing
+#
+# curl does not evaluate CSP, so all five of deploy.sh's health checks pass
+# against a policy that blanks every page in every browser on all sixteen
+# embedding sites. That is why the real policy ships report-only, and why the
+# flip is a later session's deliberate act -- one that has to change the
+# assertions below to make it.
+# --------------------------------------------------------------------------
+
+# D-002's set, read from the one place that holds it rather than copied: see
+# the import at the top of this file.
+
+
+def _app_host() -> str:
+    """Our own host, read from the router that serves the report endpoint.
+
+    This is a lane I file asking a lane I question, which is the point: it
+    needs no agreement with anyone about how D-002's list is spelled.
+    """
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    rule = [ln for ln in compose.splitlines() if "routers.api-public.rule" in ln]
+    assert len(rule) == 1, rule
+    host = re.search(r"Host\(`([^`]+)`\)", rule[0])
+    assert host, rule[0]
+    return host.group(1)
+
+
+def _declared_exceptions() -> tuple[str, ...]:
+    """The two third-party origins, as CSP sources.
+
+    'self' is not one of them: our own host appears in the policy as the
+    keyword, not as a host — so it is subtracted, and what remains is "the
+    declared origins that are not us".
+
+    Selected by subtracting a HOST rather than by matching the prose in
+    WP-1's reason strings. An earlier version keyed off the words "declared
+    exception" in those values, which made a lane V reword break a lane I
+    test; nothing in that file declares its prose an interface, and this
+    way nothing has to. The count is still asserted, so if D-002 ever gains
+    a third exception this fails here loudly instead of quietly allowing
+    anything.
+    """
+    hosts = sorted(set(_D_002) - {_app_host()})
+    assert len(hosts) == 2, f"D-002 has two declared exceptions besides us, found {hosts}"
+    return tuple(f"https://{h}" for h in hosts)
+
+
+DECLARED_ORIGINS = _declared_exceptions()
+
+
+def _csp_label(suffix: str) -> str:
+    """The value of one secure-headers CSP label, as the compose file sets it."""
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    pattern = rf"secure-headers\.headers\.{suffix}=(.*?)[\"']?\s*$"
+    for line in compose.splitlines():
+        match = re.search(pattern, line.strip())
+        if match and "middlewares.secure-headers" in line:
+            return match.group(1)
+    return ""
+
+
+def test_the_full_policy_ships_report_only():
+    """It must be the Report-Only header. Report-only cannot block anything,
+    which is the point: the reports say what the enforcing version WOULD
+    break, on real traffic, before it breaks it."""
+    policy = _csp_label("contentSecurityPolicyReportOnly")
+    assert policy, "no report-only CSP in the production compose"
+    assert "default-src 'self'" in policy
+
+
+def test_the_enforcing_policy_is_still_frame_ancestors_only():
+    """seq-I4-enforce-limits (audit WP-7) flips the policy to enforcing, on
+    the evidence the report-only soak collects plus the owner's browser check.
+
+    This assertion is the gate on that: the flip cannot happen as a quiet
+    edit, because it has to change this test. A header that silently appeared
+    or disappeared is how the CORS regression happened (see the docstring).
+    """
+    enforcing = _csp_label("contentSecurityPolicy")
+    assert enforcing.startswith("frame-ancestors"), enforcing
+    for directive in ("default-src", "script-src", "img-src", "connect-src", "style-src"):
+        assert directive not in enforcing, (
+            f"{directive} is in the ENFORCING policy. If this is the WP-7 flip, "
+            "that is a deliberate act: update this test and say so."
+        )
+
+
+def test_frame_ancestors_is_not_folded_into_the_report_only_policy():
+    """frame-ancestors is IGNORED in report-only mode, so moving it there
+    would silently stop restricting who may embed us at all."""
+    assert "frame-ancestors" not in _csp_label("contentSecurityPolicyReportOnly")
+    assert "frame-ancestors" in _csp_label("contentSecurityPolicy")
+
+
+def test_the_policy_allows_exactly_the_two_declared_origins():
+    """D-002: a third third-party origin needs a new decision record, not a
+    commit. The offline test that walks the shipped assets is WP-1's; this
+    one pins the policy that enforces the same set at the edge.
+
+    EQUALITY, not containment, and over the whole policy rather than one
+    directive. A subset check would say "the declared ones are present",
+    which a reintroduced CDN passes happily -- and F9 is precisely that the
+    self-hosting of #17 and b8ae819 was never enforced. So a host added to
+    img-src, script-src, connect-src or anywhere else fails here.
+    """
+    policy = _csp_label("contentSecurityPolicyReportOnly")
+    for origin in DECLARED_ORIGINS:
+        assert origin in policy, origin
+
+    # ws/wss as well as http/https: connect-src is where a WebSocket to
+    # somewhere else would go, and it would not look like an http:// URL.
+    found = set(re.findall(r"(?:https?|wss?)://[^\s;']+", policy))
+    # Our own origin is the one allowed non-'self' spelling: Panel's
+    # WebSocket needs the scheme written out.
+    allowed = set(DECLARED_ORIGINS) | {"wss://${PUBLIC_HOST}"}
+    assert found == allowed, f"undeclared origin in the CSP: {found - allowed}"
+
+
+def test_the_policy_reports_where_the_app_can_receive_them():
+    """A policy with nowhere to report to is a policy nobody learns from,
+    and the soak that WP-7 depends on would collect nothing."""
+    policy = _csp_label("contentSecurityPolicyReportOnly")
+    assert "report-uri /csp-report" in policy, "the universally-supported form"
+    assert "report-to csp-endpoint" in policy, "the current form"
+    traefik = _service_block("traefik")
+    assert "Reporting-Endpoints=csp-endpoint=" in traefik, "report-to needs this header to resolve"
+    assert "/csp-report" in traefik
+
+
+def test_the_report_route_is_publicly_reachable():
+    """The reporters are the browsers of real users on sixteen other sites.
+    Behind met-nets -- which seq-I2-real-client-ips is about to make real --
+    the soak would only ever see MET's own traffic."""
+    ncapp = _service_block("ncapp")
+    public = [ln for ln in ncapp.splitlines() if "routers.api-public.rule" in ln]
+    assert len(public) == 1, public
+    assert "PathPrefix(`/csp-report`)" in public[0]
+    for private in ("routers.api.rule", "routers.api-internal.rule"):
+        line = [ln for ln in ncapp.splitlines() if private in ln]
+        assert "/csp-report" not in "".join(line), private
+
+
+def test_unsafe_inline_is_present_and_unsafe_eval_is_not():
+    """'unsafe-inline' is a real weakening and is declared, not implied: Bokeh
+    and Panel emit inline <script> and <style> blocks. 'unsafe-eval' is left
+    OUT on purpose -- if it turns out to be needed, the report-only soak says
+    so and WP-7 adds it knowingly rather than us guessing now."""
+    policy = _csp_label("contentSecurityPolicyReportOnly")
+    assert "script-src 'self' 'unsafe-inline'" in policy
+    assert "style-src 'self' 'unsafe-inline'" in policy
+    assert "unsafe-eval" not in policy
