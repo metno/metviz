@@ -13,13 +13,23 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Production must not read the working tree while it is running.
+"""Properties of the production stack that break quietly when they regress.
 
-The stack is bind-mounted straight from a git checkout, so anything that
-re-reads files at request time turns `git pull` into an unannounced — and
-half-applied — deploy. That is not hypothetical: a branch switch once took
-every HTML page to 500 because Jinja picked up new templates while the Python
-modules stayed as they were.
+Two themes, both of them lessons rather than theory.
+
+**Production must not read the working tree while it is running.** The stack
+is bind-mounted straight from a git checkout, so anything that re-reads files
+at request time turns `git pull` into an unannounced — and half-applied —
+deploy. That is not hypothetical: a branch switch once took every HTML page to
+500 because Jinja picked up new templates while the Python modules stayed as
+they were.
+
+**A control that disappears looks exactly like a control that works.** The
+CORS headers once vanished because a router outlived the middleware it named,
+and nothing failed loudly. So the access log, the log rotation and the
+content-security policy are asserted here too: `curl` cannot tell you that
+nobody is recording who calls this service, and it cannot evaluate a CSP at
+all.
 """
 
 from __future__ import annotations
@@ -145,3 +155,62 @@ def test_deploy_recreates_traefik_when_it_cannot_tell():
     assert 'if [ -z "$before" ] || [ -z "$after" ]; then' in script
     guard = script[script.index('if [ -z "$before" ]'):]
     assert "SERVICES+=(traefik)" in guard[: guard.index("elif")]
+
+
+# --------------------------------------------------------------------------
+# Observability: the access log, and the rotation that keeps it from filling
+# the disk. Both were absent until seq-I1-observability (audit F1, F2).
+# --------------------------------------------------------------------------
+
+PROD_SERVICES = ("traefik", "ncview", "ncapp", "worker", "redis")
+
+
+def _service_block(name: str) -> str:
+    """The lines of one service's block, by indentation. Same idea as
+    deploy.sh's awk extractor, but for any service rather than traefik."""
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    out, inside = [], False
+    for line in compose.splitlines():
+        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+            inside = line.strip() == f"{name}:"
+            continue
+        if inside:
+            out.append(line)
+    assert out, f"no {name} service in docker-compose.prod.yml"
+    return "\n".join(out)
+
+
+def test_every_service_is_named_in_the_compose_file():
+    """Guards the two tests below: a renamed service would silently pass
+    them by matching nothing, so prove the names resolve first."""
+    for name in PROD_SERVICES:
+        assert _service_block(name).strip(), name
+
+
+def test_the_edge_keeps_an_access_log():
+    """F1: without this, nothing records who calls the service, how often,
+    or with which dataset URL — so abuse is undetectable by construction."""
+    traefik = _service_block("traefik")
+    assert "--accesslog=true" in traefik
+    assert "--accesslog.format=json" in traefik, "a parseable log, not 'common'"
+
+
+def test_the_access_log_drops_credential_headers():
+    """Authorization is the dashboard's basic-auth and X-Api-Key is the
+    /process_data secret. Neither belongs in a log we keep for weeks."""
+    traefik = _service_block("traefik")
+    assert "--accesslog.fields.headers.defaultmode=drop" in traefik
+    for kept in ("Referer", "User-Agent"):
+        assert f"--accesslog.fields.headers.names.{kept}=keep" in traefik, kept
+    for secret in ("Authorization", "Cookie", "X-Api-Key"):
+        assert f"names.{secret}=keep" not in traefik, secret
+
+
+@pytest.mark.parametrize("service", PROD_SERVICES)
+def test_every_service_rotates_its_logs(service):
+    """F2: all five ran json-file with an empty config, so every log grew
+    until the disk filled. A log that fills the disk takes the stack with it."""
+    block = _service_block(service)
+    assert "driver: json-file" in block, service
+    assert re.search(r'max-size: "\d+[kmg]"', block), service
+    assert re.search(r'max-file: "\d+"', block), service

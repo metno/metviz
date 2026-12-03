@@ -24,6 +24,29 @@ services:
       # Dashboard (routed via label below, not insecure port).
       - --api.dashboard=true
       - --api.insecure=false
+      # Access log. Until this existed, nothing anywhere recorded who calls
+      # this service, how often, or with which dataset URL -- so the abuse
+      # this stack is meant to resist was undetectable. JSON so it can be
+      # filtered with jq.
+      #
+      # To stdout, not to a file in a volume: the json-file driver's
+      # max-size/max-file below is then the one thing that bounds it, and the
+      # lines show up in `docker compose -f docker-compose.prod.yml logs
+      # traefik`. A file would need its own rotation and appear nowhere.
+      - --accesslog=true
+      - --accesslog.format=json
+      # RequestPath carries the query string, which is where the dataset URL
+      # lives, so a caller is identifiable by what it asks for and not only
+      # by its address.
+      - --accesslog.fields.defaultmode=keep
+      # Headers stay dropped (Traefik's default, restated so a later edit has
+      # to be deliberate): Authorization carries the dashboard's basic-auth
+      # credentials, and X-Api-Key the /process_data secret. Two are kept on
+      # purpose -- Referer says which of the sixteen embedding sites a request
+      # came from, User-Agent separates a browser from a script.
+      - --accesslog.fields.headers.defaultmode=drop
+      - --accesslog.fields.headers.names.Referer=keep
+      - --accesslog.fields.headers.names.User-Agent=keep
     ports:
       - "80:80"
       - "443:443"
@@ -82,6 +105,17 @@ services:
       - "traefik.http.middlewares.panel-cors.headers.accessControlAllowOriginList=*"
       - "traefik.http.middlewares.panel-cors.headers.accessControlAllowMethods=GET,HEAD,OPTIONS"
       - "traefik.http.middlewares.panel-cors.headers.accessControlMaxAge=86400"
+    # Log rotation, on this and on every other service. Each one ran the
+    # json-file driver with an EMPTY config, so its log grew without bound
+    # until the disk filled -- and these logs are the only record of activity
+    # there is. Sizes set by epifanio, 2026-12-03: the five ceilings come to
+    # ~1.8 GB against 202G free. Traefik gets the largest share because it
+    # carries the access log above as well as its own output.
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
     restart: unless-stopped
 
   ncview:
@@ -151,6 +185,12 @@ services:
       - traefik.http.routers.panel.priority=150
       - traefik.http.routers.panel.middlewares=secure-headers
       - traefik.http.services.panel.loadbalancer.server.port=7000
+    # Log rotation, 250 MB -- see the traefik service for why.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     restart: unless-stopped
 
   ncapp:
@@ -225,6 +265,12 @@ services:
       - traefik.http.services.api.loadbalancer.server.port=8000
     depends_on:
       - redis
+    # Log rotation, 250 MB -- see the traefik service for why.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     restart: unless-stopped
 
   worker:
@@ -254,6 +300,12 @@ services:
       --concurrency=${CELERY_CONCURRENCY:-$(nproc)}'
     depends_on:
       - redis
+    # Log rotation, 250 MB -- see the traefik service for why.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     restart: unless-stopped
 
   redis:
@@ -261,6 +313,12 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
+    # Log rotation, 30 MB -- see the traefik service for why.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 volumes:
