@@ -24,9 +24,19 @@ ipyleaflet==0.20.0
 # The ipywidgets->Bokeh bridge. Nothing declares it as a dependency (pip's
 # Required-by is empty), but it is what renders every map and it owns the
 # IPyWidget.cdn default that tests/test_panel_assets.py asserts on, so the
-# suite cannot check finding F18 without it. docker/requirements.txt has it
-# unpinned; pinning that one is seq-I5-reproducible-build's work (F8).
-ipywidgets_bokeh==1.8.0
+# suite cannot check finding F18 without it.
+#
+# PINNED TO WHAT PRODUCTION RUNS, and that is not cosmetic. 1.7.0 loads widget
+# modules through a RequireJS `paths` entry, so RequireJS appends `.js` and the
+# browser requests `.../dist/index.js` as a <script> (CSP: script-src). 1.8.0
+# fetch()es the same path verbatim, so the request is `.../dist/index` (CSP:
+# connect-src). The first version of this work read 1.8.0 in a local venv while
+# production ran 1.7.0 and vendored only the extensionless name -- which would
+# have 404'd against our own host with the maps silently not drawing.
+# `docker/requirements.txt` leaves it UNPINNED (finding F8), so an image rebuild
+# can still move production between the two; pinning that file is
+# seq-I5-reproducible-build's work, and it must land on this same version.
+ipywidgets_bokeh==1.7.0
 # Viz stack — needed to import the panel/holoviews-dependent modules under test.
 panel==1.9.3
 hvplot==0.12.2

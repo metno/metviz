@@ -18,19 +18,41 @@ function get_cdn_url(module, version, cdn){
 ```
 
 `ipyleaflet` declares `_view_module = "jupyter-leaflet"` and
-`_view_module_version = "^0.20"`, so the module name contains no `/`,
-`file_name` keeps its default of `index` — **no `.js` extension** — and the one
-URL the browser requests is:
+`_view_module_version = "^0.20"`, so the module name contains no `/` and
+`file_name` keeps its default of `index`, giving the base:
 
 ```
 <cdn>/jupyter-leaflet@^0.20/dist/index
 ```
 
-which is why the file below is named `index` and not `index.js`, and why the
-directory name carries `@^0.20`. Both are what the loader asks for; serving the
-tidier spelling would 404. (`unpkg.com` answered the extensionless request with
-a redirect to `…/dist/index.js`, which is why the audit's console trace shows
-that URL. Our static handler does no such resolution.)
+**That is the configured base, not necessarily the URL fetched, and the two
+loader generations differ — which is why BOTH spellings are vendored here.**
+
+| `ipywidgets_bokeh` | How it loads | Request | CSP directive |
+| --- | --- | --- | --- |
+| **1.7.0** (production today) | `requirejs.config({paths:{…}})` then `requirejs([name])` | `…/dist/index.js`, as a `<script>` | `script-src` |
+| 1.8.0 | `fetch()` on the path verbatim, then `new Function()` | `…/dist/index` | `connect-src` |
+
+RequireJS appends `.js` to a `paths` entry. So production asks for `index.js`
+while 1.8.0 asks for `index`, and `docker/requirements.txt` does not pin the
+package (finding F8) — an image rebuild can move production from one to the
+other with no change of ours. Serving both costs one duplicated file and is the
+only version-proof answer;
+`tests/test_panel_assets.py::test_both_spellings_are_vendored` keeps it true, so
+**do not "tidy" either file away.**
+
+The directory name carries `@^0.20` either way: the version string goes into the
+path verbatim, so only that spelling is ever configured. The `@0.20.0` URL in
+the audit's console trace is `unpkg`'s redirect of the range to the resolved
+version, not a second request we must answer — the loader guards its `paths`
+config with a `Set` keyed on the module name, so it configures exactly once.
+
+**This is the mistake this file exists to prevent.** The first version of this
+work read 1.8.0 in a local venv while production ran 1.7.0, concluded the
+request was extensionless, and vendored `index` alone. Every Python test passed.
+It would have 404'd against our own host with the maps silently not drawing. The
+owner's browser console caught it. Check the installed version before trusting
+either row of that table.
 
 ## What is pinned, and what is not
 
@@ -44,6 +66,7 @@ commit time, to the version below.
 | File | Package | Version | Licence | sha256 |
 | --- | --- | --- | --- | --- |
 | `jupyter-leaflet@^0.20/dist/index` | `jupyter-leaflet` | 0.20.0 | MIT | `37814bb4d510842adb403bc7362e76737f6ec2d8835d1d6a63a0398d41eaf38b` |
+| `jupyter-leaflet@^0.20/dist/index.js` | `jupyter-leaflet` | 0.20.0 | MIT | the same bundle, byte-identical — see `test_both_spellings_are_vendored` |
 | `jupyter-leaflet@^0.20/dist/1f2cc17911c8d4a3fa01.png` | `jupyter-leaflet` | 0.20.0 | MIT | `d6926e36feb2224311ab88e08dd7c0eebdbe34a64b45ee09a8bc38ecab0cd5ee` |
 | `jupyter-leaflet@^0.20/dist/e52214306ad12a5c837e.png` | `jupyter-leaflet` | 0.20.0 | MIT | `e41bc4be3d9cc8fcda26990db42fde1990230d352bc5f6f614fe89e163fb4edb` |
 
