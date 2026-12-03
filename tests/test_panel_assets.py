@@ -391,9 +391,20 @@ def test_no_app_ships_a_root_relative_asset_url():
     with no host at all. The two tests are complementary in the same way the
     origin test and the CSP report stream are.
 
-    `metviz/assets/custom_index.html` is deliberately out of scope: its favicon
-    and logo are rewritten to the prefixed path by its own inline script, so
-    they are not fetched from the literal value.
+    `metviz/assets/custom_index.html` is deliberately out of scope, and for a
+    narrower reason than "a script rewrites it". That template derives its
+    prefix by stripping trailing slashes from `window.location.pathname`, so the
+    rewrite is only correct one level deep: it is Panel's `--index` page and
+    is served *only* at `/panel/`, where the pathname strips to `/panel` and the
+    logo resolves to `/panel/assets/ADC_logo.png` (200). Served at an app route
+    it would yield `/panel/TSP/assets/ADC_logo.png`, which 404s. Measured, along
+    with `APP_PREFIX` appearing 5 times in `GET /panel/` and 0 times in
+    `GET /panel/TSP`.
+
+    So that literal is safe because of where it is served, not because runtime
+    rewrites make literals safe in general - and a `curl` of the literal 404s
+    for both the safe and the broken case, which is why this test looks at the
+    call sites Panel emits verbatim rather than at the strings themselves.
     """
     import re
 
