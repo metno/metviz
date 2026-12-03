@@ -66,6 +66,44 @@ export DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/docker.sock"
 
 systemctl --user daemon-reload 2>/dev/null || true
 dockerd-rootless-setuptool.sh install
+
+# --- Preserve the real client IP on inbound connections (audit finding F5) ---
+#
+# RootlessKit's default "builtin" port driver forwards a published port with a
+# userspace proxy running INSIDE the network namespace, so every inbound
+# connection reaches the container from the bridge gateway. Traefik logged
+# "ClientHost":"172.18.0.1" for all 634 requests it had recorded -- including
+# ones from internet scanners -- so its source-IP allowlist (the met-nets
+# middleware) matched everyone or nobody, and a per-IP rate limit would have
+# counted the whole internet as a single caller.
+#
+# The slirp4netns port driver forwards through slirp4netns' own port-forwarding
+# API, which preserves the source address. It is slower: measured on this host
+# over a 5.6 MB transfer, the median went from 0.056s to 0.098s (~100 MB/s to
+# ~57 MB/s). That ceiling is far above any real client's link, so the trade is
+# worth it -- but it is a trade, and it is written down here rather than
+# implied.
+#
+# rootlesskit 3.3.0 also offers --source-ip-transparent (IP_TRANSPARENT,
+# builtin driver, TCP only) and it defaults to TRUE. Do not rely on it: it was
+# already in effect on this host and changed nothing. No tproxy rules existed
+# in the namespace and the DNAT counters were zero, i.e. the proxy path was in
+# use regardless.
+#
+# Written before the daemon is enabled, so a fresh install comes up with real
+# client IPs instead of needing this applied by hand afterwards.
+echo "==> Setting the rootlesskit port driver to slirp4netns (real client IPs)"
+install -d "${HOME}/.config/systemd/user/docker.service.d"
+cat > "${HOME}/.config/systemd/user/docker.service.d/port-driver.conf" <<'DROPIN'
+# Managed by docker/install_rootless_docker.sh -- see the comment there for why.
+# To revert: delete this file, then
+#   systemctl --user daemon-reload && systemctl --user restart docker
+#   cd <checkout> && docker compose -f docker-compose.prod.yml up -d
+[Service]
+Environment="DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns"
+DROPIN
+systemctl --user daemon-reload
+
 systemctl --user enable --now docker
 
 # --- Persist env for future login shells ---

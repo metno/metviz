@@ -382,3 +382,33 @@ def test_unsafe_inline_is_present_and_unsafe_eval_is_not():
     assert "script-src 'self' 'unsafe-inline'" in policy
     assert "style-src 'self' 'unsafe-inline'" in policy
     assert "unsafe-eval" not in policy
+
+
+# --------------------------------------------------------------------------
+# The client IP, and the controls that are only worth anything once it is real
+# (audit F5, F6, F7, F12, F15 — seq-I2-real-client-ips).
+#
+# Every one of these was true on 2026-12-03 and must not come back. They are
+# asserted on the files that configure the behaviour, not on the prose around
+# it: a reworded comment is not a regression, a changed value is.
+# --------------------------------------------------------------------------
+
+
+def test_the_rootless_installer_preserves_the_client_ip():
+    """F5: rootlesskit's default "builtin" port driver proxies inbound
+    connections from inside the network namespace, so Traefik saw the bridge
+    gateway as the client for every request and a source-IP allowlist could
+    only match everyone or nobody.
+
+    Asserted on the installer rather than on the live daemon, because the
+    drop-in lives outside this repo: this is the only place a rebuilt host
+    would read it from, and without it the next install silently goes back to
+    SNAT with every control below still looking configured.
+    """
+    script = (REPO / "docker" / "install_rootless_docker.sh").read_text()
+    assert 'DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns' in script
+    # Written before the daemon is enabled, or a fresh install comes up on the
+    # builtin driver and needs a restart nobody knows to do.
+    assert script.index("PORT_DRIVER=slirp4netns") < script.index(
+        "systemctl --user enable --now docker"
+    ), "the drop-in must be written before the daemon is enabled"

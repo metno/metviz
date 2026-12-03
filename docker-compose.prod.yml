@@ -131,15 +131,23 @@ services:
       - 'traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Reporting-Endpoints=csp-endpoint="${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/csp-report"'
       # met networks allowed to reach the internal-only routes.
       #
-      # INERT (0.0.0.0/0) BY DEFAULT, AND IT CANNOT BE FIXED HERE. This host
-      # runs ROOTLESS Docker, whose default rootlesskit port driver SNATs
-      # inbound traffic: Traefik sees the bridge gateway (172.18.0.1) as the
-      # client for every request, so a source-IP rule matches everyone or
-      # nobody. Do NOT "fix" this by allowing 172.18.0.0/16 - that permits the
-      # whole internet while looking restrictive.
-      # To make this enforceable, preserve the real source IP first, either by
-      # setting the rootlesskit port driver to slirp4netns on the daemon, or by
-      # filtering upstream of this host. Then set MET_IP_RANGES.
+      # THE SOURCE IP IS NOW REAL, AND THIS IS STILL INERT (0.0.0.0/0) UNTIL
+      # MET_IP_RANGES IS SET. Two separate facts; the first was the blocker.
+      #
+      # The host runs ROOTLESS Docker, and rootlesskit's default "builtin" port
+      # driver forwarded published ports with a userspace proxy inside the
+      # network namespace, so Traefik saw the bridge gateway (172.18.0.1) as the
+      # client for every request -- 634 of them, internet scanners included --
+      # and a source-IP rule could only match everyone or nobody. Fixed on the
+      # daemon, not here: the port driver is now slirp4netns, set by the drop-in
+      # that docker/install_rootless_docker.sh writes. Measured after the
+      # switch: a request via the public name logs 157.249.72.131, one to
+      # 192.168.12.115 logs 192.168.12.115, one to 127.0.0.1 logs 10.0.2.2
+      # (slirp's host gateway, because --disable-host-loopback is on).
+      #
+      # Do NOT "fix" the remaining half by allowing 172.18.0.0/16 - that permits
+      # the whole internet while looking restrictive, and it is no longer even
+      # the address anything arrives from. Set MET_IP_RANGES instead.
       - "traefik.http.middlewares.met-nets.ipallowlist.sourcerange=${MET_IP_RANGES:-0.0.0.0/0}"
       # Blocks everything arriving via Traefik. Used for /process_data, which
       # ncview reaches directly at http://ncapp:8000 on the compose network and
