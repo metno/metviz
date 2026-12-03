@@ -13,6 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 COMPOSE="docker compose -f docker-compose.prod.yml"
 SERVICES=("$@")
+EXPLICIT_SERVICES=$([ $# -gt 0 ] && echo yes || echo no)
 [ ${#SERVICES[@]} -eq 0 ] && SERVICES=(ncapp ncview worker)
 HOST="${PUBLIC_HOST:-metviz.met.no}"
 BASE="https://${HOST}"
@@ -33,6 +34,35 @@ if [ "$PREVIOUS" = "$TARGET" ]; then
   echo "deploy: already up to date; recreating anyway"
 else
   echo "deploy: ${PREVIOUS:0:8} -> ${TARGET:0:8}"
+fi
+
+# Traefik only needs recreating when its OWN service block changes: the
+# middlewares and the dashboard router are labels on that container, while the
+# routers on ncapp and ncview are picked up live by the Docker provider.
+#
+# Getting this wrong once already shipped a broken deploy — a router survived
+# referencing a middleware that no longer existed, so it sat in error state and
+# the CORS headers silently vanished. So anything unclear recreates traefik:
+# an unnecessary couple of seconds beats a control that is quietly off.
+traefik_block() {  # $1 = git ref, or empty for the working tree
+  { if [ -n "$1" ]; then git show "$1:docker-compose.prod.yml"; else cat docker-compose.prod.yml; fi; } 2>/dev/null \
+    | awk '/^  traefik:/ {inblock=1; print; next} inblock && /^  [A-Za-z0-9_-]+:/ {inblock=0} inblock {print}'
+}
+
+if [ "$EXPLICIT_SERVICES" = yes ]; then
+  : # the caller named the services; do not second-guess them
+else
+  before="$(traefik_block "$PREVIOUS")"
+  after="$(traefik_block "")"
+  if [ -z "$before" ] || [ -z "$after" ]; then
+    echo "deploy: cannot compare the traefik config; recreating it to be safe"
+    SERVICES+=(traefik)
+  elif [ "$before" != "$after" ]; then
+    echo "deploy: traefik config changed; recreating it too"
+    SERVICES+=(traefik)
+  else
+    echo "deploy: traefik config unchanged; leaving it running"
+  fi
 fi
 
 echo "deploy: stopping ${SERVICES[*]}"
