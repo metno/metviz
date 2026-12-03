@@ -1,25 +1,34 @@
 # Test/dev dependencies for running the smoke + unit tests in a local venv.
 # Install into a gitignored venv:  python3 -m venv .venv && .venv/bin/pip install -r requirements-test.txt
-pytest
-numpy
-pandas
-xarray
-pydantic
-requests
-itsdangerous
+# Pinned to what the maintainer's .venv resolved on 2026-12-03 (`pip freeze`), so a
+# rebuilt venv runs the same suite. Direct dependencies only: the ~70 transitive ones
+# are deliberately left to the resolver, because this file builds a developer venv,
+# not a shipped image. (docker/requirements.txt and ncapp/requirements.txt are pinned
+# by their own work package and are not this file's business.) Refresh a version here
+# by upgrading it in the venv and running the suite, never by editing the number.
+pytest==9.1.1
+numpy==2.5.0
+pandas==3.0.3
+xarray==2026.4.0
+pydantic==2.13.4
+requests==2.34.2
+itsdangerous==2.2.0
 # CSW catalogue search (common.csw)
-owslib
-geolinks
+owslib==0.36.0
+geolinks==0.2.3
 # Trajectory geodesic length (common.trajectory)
-geographiclib
+geographiclib==2.1
+# Maps: common.wms and common.polarmap import ipyleaflet at module level,
+# so the WMS/polar tests do not collect without it.
+ipyleaflet==0.20.0
 # Viz stack — needed to import the panel/holoviews-dependent modules under test.
-panel
-hvplot
-holoviews
-bokeh
+panel==1.9.3
+hvplot==0.12.2
+holoviews==1.22.1
+bokeh==3.9.1
 # ncapp download/export pipeline (signing, worker, FastAPI endpoints under test).
-fastapi
-uvicorn
-celery
-redis
-httpx
+fastapi==0.138.0
+uvicorn==0.49.0
+celery==5.6.3
+redis==8.0.1
+httpx==0.28.1
