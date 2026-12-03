@@ -1,3 +1,27 @@
+# DEV ONLY. This file must never be brought up on metviz-host (audit F12).
+#
+# metviz-host IS production and serves from this working tree, and this file
+# publishes 6379, 7000 and 8000 on the host while setting
+# DOWNLOAD_SIGNING_KEY to 'change-me-in-production'. So a bare
+# `docker compose up` here -- without `-f docker-compose.prod.yml` -- would
+# expose an unauthenticated Redis to the network and switch the signing key
+# under every in-flight download link. One forgotten flag.
+#
+# The guard below makes that LOUD rather than impossible, because impossible
+# is not available: nothing in a compose file can detect which host it is on.
+# What it can do is require an opt-in that production does not have.
+# METVIZ_DEV is set on a developer's machine and is deliberately absent from
+# metviz-host's .env, so every `docker compose` command that reads this file
+# aborts there with the message below before starting anything. Compose
+# interpolates the whole file at load time, so this fires on `up`, `config`
+# and everything else -- there is no subcommand that slips past it.
+#
+# Why this is enough: the failure is at load time, it names the file and the
+# fix, and it cannot be half-applied. A comment would be read after the fact
+# and a test only fails for someone who runs the suite (this repo runs no
+# tests in CI at all -- see the queue's owner list), so neither would have
+# stopped the hand that typed the command. Belt as well as braces: the test
+# test_the_dev_compose_refuses_to_run_without_an_opt_in keeps the guard here.
 services:
   ncview:
     image: epinux/ncmet:latest
@@ -6,6 +30,10 @@ services:
     ports:
       - "7000:7000"
     environment:
+      # The F12 guard. Not a value the app uses: it is here so that compose
+      # fails at load time on any host that has not opted in to the dev stack.
+      # Set METVIZ_DEV=1 in your own .env (or export it) on a dev machine.
+      METVIZ_DEV_GUARD: '${METVIZ_DEV:?docker-compose.yml is the DEV stack and must not be used on metviz-host, which is production (audit F12). It publishes redis on 6379 and sets DOWNLOAD_SIGNING_KEY=change-me-in-production. For production use: docker compose -f docker-compose.prod.yml ... (or docker/deploy.sh). On a dev machine, set METVIZ_DEV=1.}'
       # Dev convenience; must stay unset in production.
       PANEL_AUTORELOAD: '1'
       # BOKEH_ALLOW_WS_ORIGIN: '*'
@@ -23,6 +51,9 @@ services:
       DOWNLOAD_SIGNING_KEY: 'change-me-in-production'
       # Must match ncapp's: sent as X-Api-Key on POST /process_data.
       PROCESS_DATA_SECRET: 'dev-process-data-secret'
+      # Dev only. Production takes this from .env with no fallback, and
+      # entrypoint.sh refuses to start if it is unset there (audit F7).
+      PANEL_COOKIE_SECRET: 'dev-only-insecure-cookie-secret'
       PYTHONUNBUFFERED: 1
       # /opt/metviz is the import root for the shared `common` package
       # (mounted below at /opt/metviz/common).

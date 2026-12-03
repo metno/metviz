@@ -382,3 +382,187 @@ def test_unsafe_inline_is_present_and_unsafe_eval_is_not():
     assert "script-src 'self' 'unsafe-inline'" in policy
     assert "style-src 'self' 'unsafe-inline'" in policy
     assert "unsafe-eval" not in policy
+
+
+# --------------------------------------------------------------------------
+# The client IP, and the controls that are only worth anything once it is real
+# (audit F5, F6, F7, F12, F15 — seq-I2-real-client-ips).
+#
+# Every one of these was true on 2026-12-03 and must not come back. They are
+# asserted on the files that configure the behaviour, not on the prose around
+# it: a reworded comment is not a regression, a changed value is.
+# --------------------------------------------------------------------------
+
+
+def test_the_rootless_installer_preserves_the_client_ip():
+    """F5: rootlesskit's default "builtin" port driver proxies inbound
+    connections from inside the network namespace, so Traefik saw the bridge
+    gateway as the client for every request and a source-IP allowlist could
+    only match everyone or nobody.
+
+    Asserted on the installer rather than on the live daemon, because the
+    drop-in lives outside this repo: this is the only place a rebuilt host
+    would read it from, and without it the next install silently goes back to
+    SNAT with every control below still looking configured.
+    """
+    script = (REPO / "docker" / "install_rootless_docker.sh").read_text()
+    assert 'DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns' in script
+    # Written before the daemon is enabled, or a fresh install comes up on the
+    # builtin driver and needs a restart nobody knows to do.
+    assert script.index("PORT_DRIVER=slirp4netns") < script.index(
+        "systemctl --user enable --now docker"
+    ), "the drop-in must be written before the daemon is enabled"
+
+
+def _uncommented(text: str) -> str:
+    """The lines of a shell or YAML file that are not comments.
+
+    Every assertion below is about configuration, never about the prose
+    around it. Without this, explaining a fixed bug in a comment trips the
+    test written to catch that bug — which happened while writing these.
+    """
+    return "\n".join(
+        ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+    )
+
+
+def test_the_met_allowlist_is_not_inert():
+    """F5/F15: `MET_IP_RANGES` defaulted to 0.0.0.0/0, so a middleware named
+    met-nets admitted the entire internet to every met-internal route and to
+    the Traefik dashboard, whose only other control is basic-auth.
+
+    The real ranges are in `.env`, which is not in git, so what is assertable
+    here is the DEFAULT — and the default is what bites when a variable goes
+    missing. It must fail closed.
+    """
+    traefik = _uncommented(_service_block("traefik"))
+    allowlist = [ln for ln in traefik.splitlines() if "met-nets.ipallowlist.sourcerange" in ln]
+    assert len(allowlist) == 1, allowlist
+    value = allowlist[0].split("sourcerange=", 1)[1].rstrip('"')
+    assert "0.0.0.0/0" not in value, (
+        "met-nets is inert again: an unset MET_IP_RANGES must deny, not admit "
+        "the internet"
+    )
+    # And specifically not the bridge network, which looks restrictive and is
+    # not: before seq-I2-real-client-ips every client arrived as 172.18.0.1.
+    for wide in ("172.18.0.0/16", "172.17.0.0/16", "172.16.0.0/12", "::/0"):
+        assert wide not in value, f"{wide} in the allowlist permits everyone"
+
+
+def test_uvicorn_does_not_trust_a_caller_supplied_forwarded_for():
+    """F6: with `--forwarded-allow-ips=*`, uvicorn trusts any peer and takes
+    X-Forwarded-For's FIRST entry as the client — the end a caller writes. So
+    every per-IP log line or decision the app made was forgeable with a
+    header, which would have made WP-5's usage log fiction.
+
+    Scoped to a network instead, uvicorn walks the list in reverse and takes
+    the first untrusted hop.
+    """
+    ncapp = _uncommented(_service_block("ncapp"))
+    flags = [ln for ln in ncapp.splitlines() if "--forwarded-allow-ips" in ln]
+    assert len(flags) == 1, flags
+    value = flags[0].split("--forwarded-allow-ips=", 1)[1].strip().rstrip("'")
+    assert value != "*", "X-Forwarded-For is caller-controlled again"
+    assert "*" not in value, value
+    # --proxy-headers without a trusted list does nothing useful, and a
+    # trusted list without --proxy-headers is not consulted at all.
+    assert "--proxy-headers" in ncapp
+
+
+def test_the_entrypoint_carries_no_literal_cookie_secret():
+    """F7: `panel serve --cookie-secret my_super_safe_cookie_secret` sat in a
+    public repository. Low impact while no Panel auth is configured, but it is
+    what any future Panel auth or signed-cookie feature would rest on.
+
+    Asserted on the `panel serve` line, not the whole file, so the prose
+    explaining the variable does not trip it.
+    """
+    entrypoint = (REPO / "docker" / "entrypoint.sh").read_text()
+    serve = [ln for ln in entrypoint.splitlines() if ln.strip().startswith("panel serve")]
+    assert len(serve) == 1, "expected exactly one panel serve command"
+    assert "my_super_safe_cookie_secret" not in serve[0]
+    assert "PANEL_COOKIE_SECRET" in serve[0], "the secret must come from the environment"
+    # And nowhere else in the file as a FALLBACK — the failure mode that
+    # would look fixed and not be. Comments excluded: the one above the guard
+    # quotes the old value to say what it was, which is documentation.
+    assert "my_super_safe_cookie_secret" not in _uncommented(entrypoint)
+
+
+def test_production_has_no_fallback_cookie_secret():
+    """A default here would defeat the point: Panel would start, pages would
+    render, and the secret would be whatever the fallback says — the same bug
+    with a different string in it, and invisible."""
+    ncview = _service_block("ncview")
+    line = [ln for ln in ncview.splitlines() if "PANEL_COOKIE_SECRET" in ln]
+    assert len(line) == 1, line
+    assert "${PANEL_COOKIE_SECRET}" in line[0], line[0]
+    assert ":-" not in line[0], "no default: an unset secret must stop the start, not be papered over"
+
+
+def test_the_entrypoint_refuses_to_start_without_a_cookie_secret():
+    """And it must actually exit, not warn. Checked by running the guard's
+    own logic rather than by reading it: a guard that only logs is the
+    fallback above wearing a different hat."""
+    import subprocess
+
+    entrypoint = (REPO / "docker" / "entrypoint.sh").read_text()
+    start = entrypoint.index('if [ -z "${PANEL_COOKIE_SECRET}" ]; then')
+    guard = entrypoint[start : entrypoint.index("\nfi\n", start) + 4]
+
+    # Production shape: no secret, no PANEL_AUTORELOAD -> must exit non-zero.
+    prod = subprocess.run(
+        ["bash", "-c", guard], capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "PANEL_COOKIE_SECRET": "", "PANEL_AUTORELOAD": ""},
+    )
+    assert prod.returncode != 0, "an unset secret must stop production from starting"
+    assert "PANEL_COOKIE_SECRET" in prod.stderr
+
+    # Dev shape: no secret, but autoreload on -> must carry on.
+    dev = subprocess.run(
+        ["bash", "-c", guard + "\necho \"$PANEL_COOKIE_SECRET\""], capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "PANEL_COOKIE_SECRET": "", "PANEL_AUTORELOAD": "1"},
+    )
+    assert dev.returncode == 0, dev.stderr
+    assert dev.stdout.strip(), "dev must get a value, not an empty secret"
+
+    # A secret already set -> untouched, in either shape.
+    for autoreload in ("", "1"):
+        kept = subprocess.run(
+            ["bash", "-c", guard + "\necho \"$PANEL_COOKIE_SECRET\""], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "PANEL_COOKIE_SECRET": "sentinel", "PANEL_AUTORELOAD": autoreload},
+        )
+        assert kept.returncode == 0, kept.stderr
+        assert kept.stdout.strip() == "sentinel"
+
+
+def test_the_dev_compose_refuses_to_run_without_an_opt_in():
+    """F12: metviz-host IS production and serves from this working tree, and
+    `docker-compose.yml` publishes 6379/7000/8000 while setting
+    DOWNLOAD_SIGNING_KEY to 'change-me-in-production'. A bare
+    `docker compose up` here — one forgotten `-f` — exposes an
+    unauthenticated Redis and switches the signing key under every in-flight
+    download link.
+
+    Nothing in a compose file can tell which host it is on, so the guard
+    requires an opt-in that production does not have. Compose interpolates the
+    whole file at load time, so no subcommand slips past it.
+    """
+    dev = (REPO / "docker-compose.yml").read_text()
+    assert "${METVIZ_DEV:?" in dev, "the dev stack has no opt-in guard"
+    # The message has to say what to do, or it is a puzzle rather than a guard.
+    guard = dev[dev.index("${METVIZ_DEV:?") :]
+    guard = guard[: guard.index("}")]
+    for needed in ("docker-compose.prod.yml", "METVIZ_DEV=1", "production"):
+        assert needed in guard, needed
+    # And production must not accidentally satisfy it.
+    assert "METVIZ_DEV" not in (REPO / "docker-compose.prod.yml").read_text()
+
+
+def test_the_dangerous_dev_values_are_still_in_the_dev_file():
+    """The guard is what makes the dev file safe to leave as it is. If someone
+    'fixes' F12 by making the dev stack production-shaped instead, this test
+    is where that choice gets noticed — and the guard would then be guarding
+    nothing while still refusing to run."""
+    dev = (REPO / "docker-compose.yml").read_text()
+    assert "change-me-in-production" in dev
+    assert '"6379:6379"' in dev

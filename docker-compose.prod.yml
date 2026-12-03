@@ -131,16 +131,33 @@ services:
       - 'traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Reporting-Endpoints=csp-endpoint="${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/csp-report"'
       # met networks allowed to reach the internal-only routes.
       #
-      # INERT (0.0.0.0/0) BY DEFAULT, AND IT CANNOT BE FIXED HERE. This host
-      # runs ROOTLESS Docker, whose default rootlesskit port driver SNATs
-      # inbound traffic: Traefik sees the bridge gateway (172.18.0.1) as the
-      # client for every request, so a source-IP rule matches everyone or
-      # nobody. Do NOT "fix" this by allowing 172.18.0.0/16 - that permits the
-      # whole internet while looking restrictive.
-      # To make this enforceable, preserve the real source IP first, either by
-      # setting the rootlesskit port driver to slirp4netns on the daemon, or by
-      # filtering upstream of this host. Then set MET_IP_RANGES.
-      - "traefik.http.middlewares.met-nets.ipallowlist.sourcerange=${MET_IP_RANGES:-0.0.0.0/0}"
+      # THE SOURCE IP IS NOW REAL, AND THIS IS STILL INERT (0.0.0.0/0) UNTIL
+      # MET_IP_RANGES IS SET. Two separate facts; the first was the blocker.
+      #
+      # The host runs ROOTLESS Docker, and rootlesskit's default "builtin" port
+      # driver forwarded published ports with a userspace proxy inside the
+      # network namespace, so Traefik saw the bridge gateway (172.18.0.1) as the
+      # client for every request -- 634 of them, internet scanners included --
+      # and a source-IP rule could only match everyone or nobody. Fixed on the
+      # daemon, not here: the port driver is now slirp4netns, set by the drop-in
+      # that docker/install_rootless_docker.sh writes. Measured after the
+      # switch: a request via the public name logs 157.249.72.131, one to
+      # 192.168.12.115 logs 192.168.12.115, one to 127.0.0.1 logs 10.0.2.2
+      # (slirp's host gateway, because --disable-host-loopback is on).
+      #
+      # Do NOT "fix" the remaining half by allowing 172.18.0.0/16 - that permits
+      # the whole internet while looking restrictive, and it is no longer even
+      # the address anything arrives from. Set MET_IP_RANGES instead.
+      #
+      # The DEFAULT is now fail-closed. It used to be 0.0.0.0/0, so an unset
+      # MET_IP_RANGES admitted the whole internet to /getFeatureType,
+      # /bokehplot, /metviz, /panel/Catalog, /panel/OGC_client, the catch-all
+      # AND the Traefik dashboard (audit F5, F15) -- a middleware named
+      # "met-nets" that in fact named nobody. Loopback-only is the same value
+      # deny-edge uses: if the variable goes missing, internal routes stop
+      # answering instead of opening up, and that is loud rather than silent.
+      # The real ranges live in .env (epifanio, 2026-12-03).
+      - "traefik.http.middlewares.met-nets.ipallowlist.sourcerange=${MET_IP_RANGES:-127.0.0.1/32}"
       # Blocks everything arriving via Traefik. Used for /process_data, which
       # ncview reaches directly at http://ncapp:8000 on the compose network and
       # therefore never needs an edge route at all.
@@ -174,6 +191,10 @@ services:
       LOG_LEVEL: 'info'
       PANEL_PREFIX: '${PANEL_PREFIX:-/panel}'
       PANEL_ALLOW_ORIGIN: '${PANEL_ALLOW_ORIGIN:-*}'
+      # Panel's session cookie secret (audit F7). Deliberately NO default:
+      # entrypoint.sh refuses to start without it rather than falling back to
+      # a known value, and a ":-something" here would defeat exactly that.
+      PANEL_COOKIE_SECRET: '${PANEL_COOKIE_SECRET}'
       # Points Panel's CDN_DIST at the mirror the entrypoint builds from the
       # installed package, so no page fetches from cdn.holoviz.org.
       PANEL_CDN_ROOT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/panel-cdn/'
@@ -270,10 +291,32 @@ services:
       # Brand assets, read-only: branding.py inlines the logo at import.
       - ./metviz/assets:/assets:ro
     # No --root-path: app now lives at the domain root, not under /api.
+    #
+    # --forwarded-allow-ips is the compose bridge NETWORK, never '*' and never a
+    # container address (audit finding F6).
+    #
+    # With '*', uvicorn's ProxyHeadersMiddleware trusts any peer AND returns
+    # X-Forwarded-For's FIRST entry as the client -- the end a caller writes.
+    # So every per-IP log line or decision the app made was forgeable by
+    # sending a header. Scoped to a network, uvicorn walks the list in reverse
+    # and takes the first untrusted hop, which is the forgery-resistant read.
+    #
+    # The NETWORK and not traefik's address because container addresses move:
+    # traefik was 172.18.0.6 before this session's daemon restart and is
+    # 172.18.0.4 after it, while worker took .6. Nothing outside the compose
+    # network can reach this port -- ncapp publishes none in production -- so
+    # the bridge subnet is as tight as an address, and it survives a recreate.
+    #
+    # If that subnet ever changes (docker assigns it from a pool, it is not
+    # pinned here), this fails SAFE rather than open: uvicorn stops trusting
+    # traefik, X-Forwarded-For is ignored, and the app sees traefik's address
+    # as the client. Nothing becomes forgeable; the app just loses the real IP
+    # while traefik's access log keeps it. Check with
+    #   docker network inspect metviz_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
     command: >
       sh -c 'exec uvicorn main:app --host 0.0.0.0 --port 8000
       --workers ${UVICORN_WORKERS:-$(nproc)}
-      --proxy-headers --forwarded-allow-ips=*'
+      --proxy-headers --forwarded-allow-ips=172.18.0.0/16'
     labels:
       - traefik.enable=true
       # Catch-all for metviz.met.no: everything not matched by the /panel router.
