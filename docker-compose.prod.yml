@@ -79,7 +79,10 @@ services:
       # frame-ancestors only: safe to send to a Bokeh/Panel app because it
       # constrains who may embed us, not where scripts may load from.
       # Override FRAME_ANCESTORS in .env to pin this to exact Drupal origins.
-      - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=frame-ancestors ${FRAME_ANCESTORS:-'self' https://*.met.no}"
+      # Every origin that embeds MetViz, kept in step with ncapp/app/brands/*.json
+      # (tests/test_frame_ancestors.py fails if one is configured but not listed).
+      # A wildcard does not cover its own bare domain, so both forms appear.
+      - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=frame-ancestors ${FRAME_ANCESTORS:-'self' https://arcticobserving.org https://cvl.eo.esa.int https://data.arcticobserving.org https://*.met.no https://met.no https://*.nordatanet.no https://nordatanet.no https://*.satellittdata.no https://satellittdata.no https://*.sios-svalbard.org https://sios-svalbard.org}"
       # Drop the upstream "server: uvicorn" fingerprint.
       - traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Server=
       # met networks allowed to reach the internal-only routes.
