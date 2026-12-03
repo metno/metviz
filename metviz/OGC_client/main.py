@@ -77,6 +77,7 @@ from common.csw import (
 )
 from common.data import load_data
 from common.layer_manager import LayerManager
+from common.panel_assets import localise_ipywidget_assets
 from common.plot_panel import DatasetPlotPanel
 from common.trajectory import nearest_index_for_time, track_bounds, track_points
 from common.wms import WmsLoader
@@ -95,6 +96,9 @@ from ipyleaflet import (
 from ipywidgets import HTML
 
 pn.extension("ipywidgets", "tabulator", sizing_mode="stretch_width")
+
+# Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
+localise_ipywidget_assets()
 hv.extension("bokeh")
 pn.param.ParamMethod.loading_indicator = True
 

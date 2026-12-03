@@ -96,6 +96,8 @@ services:
       # Points Panel's CDN_DIST at the mirror the entrypoint builds from the
       # installed package, so no page fetches from cdn.holoviz.org.
       PANEL_CDN_ROOT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/panel-cdn/'
+      # metviz/assets, for the RequireJS copy the ipywidgets bridge needs.
+      METVIZ_ASSET_BASE: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}/panel/assets'
       TSPLOT_DOWNLOAD: '/tspt/Download'
       PROCESSING_ENDPOINT: 'http://ncapp:8000'
       DOWNLOAD_ENDPOINT: '${PUBLIC_SCHEME:-https}://${PUBLIC_HOST}'

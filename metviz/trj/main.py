@@ -38,6 +38,7 @@ import panel as pn
 import xarray as xr
 from bokeh.models import HoverTool
 from common.data_access import build_data_access
+from common.panel_assets import localise_ipywidget_assets
 from common.polarmap import GEBCO_POLAR_STEREO_NORTH_CRS, gebco_north_wms_layer
 from common.trajectory import (
     drop_missing_positions,
@@ -56,6 +57,9 @@ pn.extension(
     sizing_mode="stretch_width",
     js_files={"drag_splitter": "/assets/drag_splitter.js"},
 )
+
+# Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
+localise_ipywidget_assets()
 hv.extension("bokeh")
 
 PLOT_HEIGHT = 700
