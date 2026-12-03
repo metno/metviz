@@ -40,7 +40,8 @@ import re
 import pytest
 
 # D-002's declared-origin set, from the one place that holds it rather than
-# copied. §5.1 of the audit plan asks for exactly this: "the design makes
+# copied. Only its KEYS are read — the hosts — never its reason strings.
+# §5.1 of the audit plan asks for exactly this: "the design makes
 # that set a single named thing that both the enforcement and the test read,
 # so they cannot disagree". test_external_origins.py (audit WP-1,
 # seq-V1-declared-origins) walks the shipped assets for undeclared hosts;
@@ -243,16 +244,37 @@ def test_every_service_rotates_its_logs(service):
 # the import at the top of this file.
 
 
+def _app_host() -> str:
+    """Our own host, read from the router that serves the report endpoint.
+
+    This is a lane I file asking a lane I question, which is the point: it
+    needs no agreement with anyone about how D-002's list is spelled.
+    """
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    rule = [ln for ln in compose.splitlines() if "routers.api-public.rule" in ln]
+    assert len(rule) == 1, rule
+    host = re.search(r"Host\(`([^`]+)`\)", rule[0])
+    assert host, rule[0]
+    return host.group(1)
+
+
 def _declared_exceptions() -> tuple[str, ...]:
     """The two third-party origins, as CSP sources.
 
-    'self' is not one of them: metviz.met.no appears in the policy as the
-    keyword, not as a host. Selected by WP-1's own wording for the two
-    exceptions, with the count asserted — so a reword fails loudly here
-    rather than quietly reducing this test to allowing anything.
+    'self' is not one of them: our own host appears in the policy as the
+    keyword, not as a host — so it is subtracted, and what remains is "the
+    declared origins that are not us".
+
+    Selected by subtracting a HOST rather than by matching the prose in
+    WP-1's reason strings. An earlier version keyed off the words "declared
+    exception" in those values, which made a lane V reword break a lane I
+    test; nothing in that file declares its prose an interface, and this
+    way nothing has to. The count is still asserted, so if D-002 ever gains
+    a third exception this fails here loudly instead of quietly allowing
+    anything.
     """
-    hosts = sorted(h for h, why in _D_002.items() if "declared exception" in why)
-    assert len(hosts) == 2, f"D-002 has two declared exceptions, found {hosts}"
+    hosts = sorted(set(_D_002) - {_app_host()})
+    assert len(hosts) == 2, f"D-002 has two declared exceptions besides us, found {hosts}"
     return tuple(f"https://{h}" for h in hosts)
 
 

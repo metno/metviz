@@ -64,6 +64,28 @@ def _report_uri_body(blocked="https://cdn.example.org/x.js", directive="script-s
     }
 
 
+def _logged(caplog) -> list[str]:
+    """The violation lines the sink actually wrote, in order.
+
+    The assertions below compare the WHOLE line rather than searching it for
+    a hostname. That is a stronger check -- it pins the directive, the
+    blocked URL and the page together, and it would fail on
+    `cdn.example.org.evil.net`, which a substring search passes. It also
+    keeps CodeQL's py/incomplete-url-substring-sanitization rule quiet,
+    which matters here: CodeQL is the only CI signal this repository has, so
+    a test that trains people to read red as noise has a real cost.
+    """
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "csp_report" and "would block" in r.getMessage()
+    ]
+
+
+def _line(directive, blocked, page="https://metviz.met.no/panel/TSP", extra=""):
+    return f"csp-report: {directive} would block {blocked} on {page}{extra}"
+
+
 def _reports_json_body(blocked="https://cdn.example.org/x.js", directive="img-src"):
     return [
         {
@@ -93,8 +115,7 @@ def test_a_report_uri_violation_is_logged(client, caplog):
             headers={"content-type": "application/csp-report"},
         )
     assert response.status_code == 204
-    assert "cdn.example.org" in caplog.text
-    assert "script-src-elem" in caplog.text
+    assert _logged(caplog) == [_line("script-src-elem", "https://cdn.example.org/x.js")]
 
 
 def test_a_reports_json_violation_is_logged(client, caplog):
@@ -110,8 +131,7 @@ def test_a_reports_json_violation_is_logged(client, caplog):
             headers={"content-type": "application/reports+json"},
         )
     assert response.status_code == 204
-    assert "cdn.example.org" in caplog.text
-    assert "img-src" in caplog.text
+    assert _logged(caplog) == [_line("img-src", "https://cdn.example.org/x.js")]
 
 
 def test_the_query_string_is_not_copied_into_the_log(client, caplog):
@@ -121,8 +141,12 @@ def test_the_query_string_is_not_copied_into_the_log(client, caplog):
     body["csp-report"]["document-uri"] = "https://metviz.met.no/TSP?url=https://thredds.met.no/secret"
     with caplog.at_level(logging.WARNING, logger="csp_report"):
         client.post("/csp-report", content=json.dumps(body))
-    assert "thredds.met.no" not in caplog.text
-    assert "metviz.met.no/TSP" in caplog.text
+    # One assertion covering both halves: the page keeps its path and loses
+    # its query, because the whole line is pinned.
+    assert _logged(caplog) == [
+        _line("script-src-elem", "https://cdn.example.org/x.js", page="https://metviz.met.no/TSP")
+    ]
+    assert "/secret" not in caplog.text
 
 
 def test_the_original_policy_is_not_logged(client, caplog):
@@ -130,6 +154,33 @@ def test_the_original_policy_is_not_logged(client, caplog):
     with caplog.at_level(logging.WARNING, logger="csp_report"):
         client.post("/csp-report", content=json.dumps(_report_uri_body()))
     assert "report-uri /csp-report" not in caplog.text
+
+
+def test_the_modern_directive_field_wins(client, caplog):
+    """effective-directive, not violated-directive, when both are present.
+
+    They are not interchangeable: the deprecated violated-directive may
+    carry the directive AND its value ("script-src https://..."), which
+    would put a URL into the field the dedup key is built from and so give
+    every blocked asset its own signature. Both fields held the same value
+    in these tests until mutation testing showed the preference was
+    unasserted.
+    """
+    body = _report_uri_body()
+    body["csp-report"]["violated-directive"] = "script-src https://cdn.example.org"
+    body["csp-report"]["effective-directive"] = "script-src-elem"
+    with caplog.at_level(logging.WARNING, logger="csp_report"):
+        client.post("/csp-report", content=json.dumps(body))
+    assert _logged(caplog) == [_line("script-src-elem", "https://cdn.example.org/x.js")]
+
+
+def test_the_deprecated_directive_field_is_the_fallback(client, caplog):
+    """Older browsers send only violated-directive, so it must still work."""
+    body = _report_uri_body()
+    del body["csp-report"]["effective-directive"]
+    with caplog.at_level(logging.WARNING, logger="csp_report"):
+        client.post("/csp-report", content=json.dumps(body))
+    assert _logged(caplog) == [_line("script-src-elem", "https://cdn.example.org/x.js")]
 
 
 # --- it never refuses, whatever arrives -----------------------------------
@@ -161,32 +212,47 @@ def test_garbage_still_gets_204(client, label, body, content_type):
     assert response.status_code == 204, label
 
 
+def _oversized_body() -> bytes:
+    import csp_report
+
+    return json.dumps(
+        _report_uri_body(blocked="https://cdn.example.org/" + "a" * (csp_report.MAX_BYTES + 100))
+    ).encode()
+
+
 def test_an_oversized_body_is_dropped_not_refused(client, caplog):
     """Over the cap it is still 204 — it simply is not recorded. A 429 here
-    would be a request this session refused, which it may not do."""
-    import csp_report
+    would be a request this session refused, which it may not do.
 
-    body = _report_uri_body(blocked="https://cdn.example.org/" + "a" * (csp_report.MAX_BYTES + 100))
+    This is the Content-Length shortcut: the body is never read at all.
+    """
     with caplog.at_level(logging.WARNING, logger="csp_report"):
-        response = client.post("/csp-report", content=json.dumps(body))
+        response = client.post("/csp-report", content=_oversized_body())
     assert response.status_code == 204
-    assert "cdn.example.org" not in caplog.text
+    assert _logged(caplog) == [], "nothing should have been recorded"
 
 
-def test_a_lying_content_length_does_not_get_past_the_cap(client, caplog):
-    """The declared length is a shortcut, not the check: the stream is
-    counted too, so a understated Content-Length changes nothing."""
-    import csp_report
+def test_an_oversized_body_with_no_content_length_is_dropped_too(client, caplog):
+    """The other half of the cap, and the half that actually protects us.
 
-    oversized = json.dumps(_report_uri_body(blocked="https://cdn.example.org/" + "a" * (csp_report.MAX_BYTES + 100)))
+    A chunked request declares no length, so the Content-Length shortcut
+    above cannot fire and the stream itself has to be counted. Without this
+    case, deleting the in-stream check left the whole suite green — which is
+    what mutation-testing this module turned up, and the reason this test
+    exists.
+    """
+    payload = _oversized_body()
+
+    def chunked():
+        for at in range(0, len(payload), 8192):
+            yield payload[at : at + 8192]
+
     with caplog.at_level(logging.WARNING, logger="csp_report"):
         response = client.post(
-            "/csp-report",
-            content=oversized.encode(),
-            headers={"content-length": str(len(oversized)), "content-type": "application/csp-report"},
+            "/csp-report", content=chunked(), headers={"content-type": "application/csp-report"}
         )
     assert response.status_code == 204
-    assert "cdn.example.org" not in caplog.text
+    assert _logged(caplog) == [], "nothing should have been recorded"
 
 
 def test_the_route_never_raises_even_if_recording_breaks(client, caplog, monkeypatch):
@@ -212,7 +278,7 @@ def test_identical_reports_are_deduplicated(client, caplog):
     with caplog.at_level(logging.WARNING, logger="csp_report"):
         for _ in range(25):
             client.post("/csp-report", content=json.dumps(_report_uri_body()))
-    lines = [r for r in caplog.records if "would block" in r.getMessage()]
+    lines = _logged(caplog)
     assert len(lines) == 1, f"expected one line, got {len(lines)}"
 
 
@@ -226,7 +292,10 @@ def test_a_different_violation_is_not_deduplicated_away(client, caplog):
             "/csp-report",
             content=json.dumps(_report_uri_body(blocked="https://evil.example.net/y.js")),
         )
-    assert "evil.example.net" in caplog.text
+    assert _logged(caplog) == [
+        _line("script-src-elem", "https://cdn.example.org/x.js"),
+        _line("script-src-elem", "https://evil.example.net/y.js"),
+    ]
 
 
 def test_two_assets_from_one_blocked_origin_make_one_line(client, caplog):
@@ -238,7 +307,7 @@ def test_two_assets_from_one_blocked_origin_make_one_line(client, caplog):
                 "/csp-report",
                 content=json.dumps(_report_uri_body(blocked=f"https://cdn.example.org/asset{n}.js")),
             )
-    lines = [r for r in caplog.records if "would block" in r.getMessage()]
+    lines = _logged(caplog)
     assert len(lines) == 1, f"expected one line, got {len(lines)}"
 
 
@@ -260,21 +329,60 @@ def test_the_suppressed_count_is_reported_after_the_window(client, caplog):
 
     with caplog.at_level(logging.WARNING, logger="csp_report"):
         client.post("/csp-report", content=json.dumps(_report_uri_body()))
-    assert "[+3 identical since the last line]" in caplog.text
+    # Two lines in all: the first occurrence, then -- once the window has
+    # passed -- one carrying the three it swallowed in between.
+    assert _logged(caplog) == [
+        _line("script-src-elem", "https://cdn.example.org/x.js"),
+        _line("script-src-elem", "https://cdn.example.org/x.js",
+              extra=" [+3 identical since the last line]"),
+    ]
     # And the counter starts over, rather than growing for ever.
     assert csp_report._seen[signature][1] == 0
 
 
-def test_the_dedup_table_cannot_grow_without_bound(client):
-    """Otherwise a caller choosing fresh origins is a memory leak."""
+def test_the_dedup_table_cannot_grow_without_bound(client, monkeypatch):
+    """Otherwise a caller choosing fresh origins is a memory leak.
+
+    The rate cap has to be lifted for this to test anything. With it at its
+    default of 240, only the first 240 of these posts are processed, so the
+    table stays under 512 whether or not it is bounded — the assertion held
+    for the wrong reason, and deleting the bound left the suite green.
+    Mutation testing is how that came out.
+    """
     import csp_report
 
-    for n in range(csp_report.MAX_SIGNATURES + 50):
+    monkeypatch.setattr(csp_report, "MAX_SIGNATURES", 10)
+    monkeypatch.setattr(csp_report, "RATE_PER_MINUTE", 10_000)
+    for n in range(40):
         client.post(
             "/csp-report",
             content=json.dumps(_report_uri_body(blocked=f"https://host{n}.example.org/x.js")),
         )
-    assert len(csp_report._seen) <= csp_report.MAX_SIGNATURES
+    assert len(csp_report._seen) == 10, len(csp_report._seen)
+
+
+def test_a_long_bare_keyword_is_truncated(client, caplog):
+    """blocked-uri is not always a URL — CSP reports "inline", "eval",
+    "data" and "blob" bare. Those take a different path through the
+    trimmer, and without a cap on it a caller could put 64 kB of their own
+    text on one log line."""
+    body = _report_uri_body(blocked="eval" + "X" * 5000)
+    with caplog.at_level(logging.WARNING, logger="csp_report"):
+        client.post("/csp-report", content=json.dumps(body))
+    (line,) = _logged(caplog)
+    blocked = line.split(" would block ")[1].split(" on ")[0]
+    assert len(blocked) == 64, len(blocked)
+    assert blocked.startswith("eval")
+
+
+def test_a_very_long_url_is_truncated(client, caplog):
+    """Same reasoning for the URL path through the trimmer."""
+    body = _report_uri_body(blocked="https://cdn.example.org/" + "b" * 5000)
+    with caplog.at_level(logging.WARNING, logger="csp_report"):
+        client.post("/csp-report", content=json.dumps(body))
+    (line,) = _logged(caplog)
+    blocked = line.split(" would block ")[1].split(" on ")[0]
+    assert len(blocked) <= 300, len(blocked)
 
 
 def test_reports_past_the_rate_cap_are_dropped_and_still_204(client, caplog, monkeypatch):
@@ -290,7 +398,7 @@ def test_reports_past_the_rate_cap_are_dropped_and_still_204(client, caplog, mon
             for n in range(10)
         ]
     assert codes == [204] * 10, "the cap must drop, never refuse"
-    lines = [r for r in caplog.records if "would block" in r.getMessage()]
+    lines = _logged(caplog)
     assert len(lines) == 3, f"expected three recorded, got {len(lines)}"
 
 
@@ -305,7 +413,7 @@ def test_a_batched_body_cannot_ask_for_unbounded_work(client, caplog):
             "/csp-report", content=json.dumps(batch), headers={"content-type": "application/reports+json"}
         )
     assert response.status_code == 204
-    lines = [r for r in caplog.records if "would block" in r.getMessage()]
+    lines = _logged(caplog)
     assert len(lines) <= csp_report.MAX_REPORTS_PER_BODY
 
 
