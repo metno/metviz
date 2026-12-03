@@ -39,6 +39,15 @@ import re
 
 import pytest
 
+# D-002's declared-origin set, from the one place that holds it rather than
+# copied. §5.1 of the audit plan asks for exactly this: "the design makes
+# that set a single named thing that both the enforcement and the test read,
+# so they cannot disagree". test_external_origins.py (audit WP-1,
+# seq-V1-declared-origins) walks the shipped assets for undeclared hosts;
+# this file checks the CSP that enforces the same set at the edge. A second
+# copy of the list here is how the two would drift apart.
+from test_external_origins import DECLARED_ORIGINS as _D_002
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -230,8 +239,24 @@ def test_every_service_rotates_its_logs(service):
 # assertions below to make it.
 # --------------------------------------------------------------------------
 
-# D-002: the browser may reach our own origin and exactly these two hosts.
-DECLARED_ORIGINS = ("https://tile.openstreetmap.org", "https://wms.gebco.net")
+# D-002's set, read from the one place that holds it rather than copied: see
+# the import at the top of this file.
+
+
+def _declared_exceptions() -> tuple[str, ...]:
+    """The two third-party origins, as CSP sources.
+
+    'self' is not one of them: metviz.met.no appears in the policy as the
+    keyword, not as a host. Selected by WP-1's own wording for the two
+    exceptions, with the count asserted — so a reword fails loudly here
+    rather than quietly reducing this test to allowing anything.
+    """
+    hosts = sorted(h for h, why in _D_002.items() if "declared exception" in why)
+    assert len(hosts) == 2, f"D-002 has two declared exceptions, found {hosts}"
+    return tuple(f"https://{h}" for h in hosts)
+
+
+DECLARED_ORIGINS = _declared_exceptions()
 
 
 def _csp_label(suffix: str) -> str:
