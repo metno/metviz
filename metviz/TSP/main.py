@@ -62,7 +62,7 @@ from common.data import load_data
 from common.data_access import build_data_access
 from common.dataprep import datetime_coords
 from common.logging_utils import create_logger
-from common.panel_assets import localise_ipywidget_assets
+from common.panel_assets import asset_url, localise_ipywidget_assets
 from common.plotting import plot, plot_quadmesh
 from common.stations import (
     first_valid_station,
@@ -89,7 +89,7 @@ pn.param.ParamMethod.loading_indicator = True
 hv.extension("bokeh")
 pn.extension(
     "ipywidgets",
-    js_files={"drag_splitter": "/assets/drag_splitter.js"},
+    js_files={"drag_splitter": asset_url("drag_splitter.js")},
 )
 
 # Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.

@@ -357,3 +357,55 @@ def test_our_static_handler_actually_answers_that_url():
     # unpkg answered the extensionless form with a redirect; we must serve it
     # directly, so the ".js" spelling being absent is the correct state.
     assert result["extensioned"][0] == 404, "the .js spelling should not be what answers"
+
+
+# --- Panel's js_files/css_files must be absolute (Beside the queue) ----------
+
+
+def test_asset_url_is_absolute_when_configured(bridge, monkeypatch):
+    panel_assets, _ = bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    assert panel_assets.asset_url("drag_splitter.js") == f"{ASSET_BASE}/drag_splitter.js"
+    # A leading slash in the caller's name must not produce a double slash.
+    assert panel_assets.asset_url("/drag_splitter.js") == f"{ASSET_BASE}/drag_splitter.js"
+
+
+def test_asset_url_falls_back_rather_than_raising(bridge, monkeypatch):
+    """Dev serves the apps from the root, where the root-relative path is right."""
+    panel_assets, _ = bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base="")
+    assert panel_assets.asset_url("drag_splitter.js") == "/assets/drag_splitter.js"
+
+
+def test_no_app_ships_a_root_relative_asset_url():
+    """`js_files`/`css_files` reach the browser verbatim, so they must be absolute.
+
+    Two independent bugs in one literal, which is why this is pinned rather than
+    just fixed: behind the proxy the apps live under `/panel`, so
+    `/assets/x.js` 404s (the drag splitter never loaded in production); and the
+    apps are *embedded*, so a root-relative URL resolves against the embedding
+    site and asks `cvl.eo.esa.int` for our asset.
+
+    `tests/test_external_origins.py` cannot catch this class: it scans for
+    *absolute* URLs naming a foreign host, and the whole problem here is a URL
+    with no host at all. The two tests are complementary in the same way the
+    origin test and the CSP report stream are.
+
+    `metviz/assets/custom_index.html` is deliberately out of scope: its favicon
+    and logo are rewritten to the prefixed path by its own inline script, so
+    they are not fetched from the literal value.
+    """
+    import re
+
+    pattern = re.compile(r"(?:js_files|css_files)\s*=\s*\{(.*?)\}", re.S)
+    checked = 0
+    for app in ("TSP", "trj", "catalog", "OGC_client"):
+        source = (REPO / "metviz" / app / "main.py").read_text()
+        for block in pattern.findall(source):
+            checked += 1
+            for literal in re.findall(r'["\'](/[^"\']*)["\']', block):
+                raise AssertionError(
+                    f"{app}/main.py passes the root-relative {literal!r} to Panel; "
+                    "use common.panel_assets.asset_url() so it is absolute"
+                )
+    assert checked, "expected at least one js_files/css_files block to check"

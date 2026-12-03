@@ -119,6 +119,29 @@ def _repoint_widget_cdn(IPyWidget, url: str) -> None:
         )
 
 
+def asset_url(name: str) -> str:
+    """Absolute URL for a file in ``metviz/assets``, for the browser to fetch.
+
+    Panel's ``js_files``/``css_files`` go into the document as ``<script src>``
+    and ``<link href>`` exactly as given, and nothing rewrites them afterwards.
+    A root-relative ``/assets/x.js`` is therefore wrong twice over:
+
+    - behind the proxy the apps are served under ``/panel``, so it misses the
+      prefix and 404s (the splitter never loaded in production);
+    - and the apps are EMBEDDED, so a root-relative URL resolves against the
+      embedding site - ``cvl.eo.esa.int`` would be asked for our asset.
+
+    That second one is the same hazard this module's other URLs are absolute
+    for. Falls back to the root-relative path when ``METVIZ_ASSET_BASE`` is
+    unset, which is the dev case where the apps are served from the root.
+    """
+    leaf = name.lstrip("/")
+    if _ASSET_BASE and "://" in _ASSET_BASE:
+        return f"{_ASSET_BASE.rstrip('/')}/{leaf}"
+    logger.warning("METVIZ_ASSET_BASE not usable; %s stays root-relative", leaf)
+    return f"/assets/{leaf}"
+
+
 def localise_ipywidget_assets() -> bool:
     """Repoint the bridge's CDN assets locally. Returns True if anything changed.
 

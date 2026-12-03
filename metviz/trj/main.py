@@ -38,7 +38,7 @@ import panel as pn
 import xarray as xr
 from bokeh.models import HoverTool
 from common.data_access import build_data_access
-from common.panel_assets import localise_ipywidget_assets
+from common.panel_assets import asset_url, localise_ipywidget_assets
 from common.polarmap import GEBCO_POLAR_STEREO_NORTH_CRS, gebco_north_wms_layer
 from common.trajectory import (
     drop_missing_positions,
@@ -55,7 +55,7 @@ from ipywidgets import HTML
 pn.extension(
     "ipywidgets",
     sizing_mode="stretch_width",
-    js_files={"drag_splitter": "/assets/drag_splitter.js"},
+    js_files={"drag_splitter": asset_url("drag_splitter.js")},
 )
 
 # Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
