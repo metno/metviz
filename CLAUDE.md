@@ -109,17 +109,29 @@ A MetViz page may make the browser fetch from exactly three origins: our own
 (`'self'`, `metviz.met.no`), `tile.openstreetmap.org` (the Mercator station
 basemap) and `wms.gebco.net` (the polar-stereographic bathymetry basemap).
 Everything else is served by us — Panel's dist is mirrored under
-`PANEL_CDN_ROOT` and the ipywidgets bridge's two cdnjs assets are repointed at
-`METVIZ_ASSET_BASE` by `common/panel_assets.py`, with RequireJS vendored in
-`metviz/assets/vendor/`. So the property is **"zero external origin with two
-declared exceptions"**, never "zero external origin" flat. This is decision
-record `D-002`: a fourth origin needs a new record, not a commit.
-`tests/test_external_origins.py` is what keeps it — it checks every fetching
-position in the shipped assets, templates and Python against that set, and
-makes every other absolute URL in them name the rule that says a browser does
-not fetch it (a licence link, an XML namespace, an `<a href>`, a server-side
-OPeNDAP/CSW endpoint). Server-side dataset fetches are a different control,
-`common/urls.py:validate_dataset_url`.
+`PANEL_CDN_ROOT` and the ipywidgets bridge's three CDN assets are repointed at
+`METVIZ_ASSET_BASE` by `common/panel_assets.py`: RequireJS and Font Awesome
+(both cdnjs), and `IPyWidget.cdn`, the base the bridge fetches widget *code*
+from, which defaults to `https://unpkg.com`. RequireJS and the `jupyter-leaflet`
+AMD bundle are vendored in `metviz/assets/vendor/` (see `vendor/npm/README.md`
+— that tree's layout is dictated by the bridge's loader, not chosen). So the
+property is **"zero external origin with two declared exceptions"**, never
+"zero external origin" flat. This is decision record `D-002`: a fourth origin
+needs a new record, not a commit.
+
+**Two complementary controls, and neither one covers the other.**
+`tests/test_external_origins.py` checks every fetching position in the shipped
+assets, templates and Python against that set, and makes every other absolute
+URL in them name the rule that says a browser does not fetch it (a licence
+link, an XML namespace, an `<a href>`, a server-side OPeNDAP/CSW endpoint). It
+pins the hosts **we write**, and by design it cannot see a host a dependency
+assembles at runtime: `IPyWidget.cdn` was a third external origin for months
+with `grep -rn unpkg` over the whole repo finding nothing (finding F18). The
+CSP report stream is the only instrument that sees that class, which is why the
+report endpoint outlives the report-only soak. `tests/test_panel_assets.py` is
+what keeps the repointing honest, and it asserts on a real Bokeh model instance
+for a reason that module's docstring explains. Server-side dataset fetches are
+a third, separate control, `common/urls.py:validate_dataset_url`.
 
 ## Conventions
 

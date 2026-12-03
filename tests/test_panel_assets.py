@@ -127,3 +127,233 @@ def test_every_app_localises_its_assets():
     for app in ("TSP", "trj", "catalog", "OGC_client"):
         source = (REPO / "metviz" / app / "main.py").read_text()
         assert "localise_ipywidget_assets()" in source, app
+
+
+# --- The widget CDN (finding F18) -------------------------------------------
+#
+# Everything above this line uses a stub, which is fine for __javascript__ and
+# __css__: they are plain lists. `cdn` is a Bokeh property, and a stub of a
+# Bokeh property is exactly the kind of fake that let this bug live for months
+# (`#17` self-hosted RequireJS so that RequireJS could fetch from unpkg, with no
+# test watching). So these tests use the REAL model and assert on a real
+# INSTANCE, which is the only value on the path to the browser.
+
+ASSET_BASE = "https://metviz.met.no/panel/assets"
+
+
+@pytest.fixture
+def real_bridge():
+    """The real `IPyWidget`, with every class-level default restored after."""
+    from ipywidgets_bokeh.widget import IPyWidget
+
+    descriptor = IPyWidget.__dict__["cdn"]
+    missing = object()
+    saved_default = descriptor.property._default
+    # `__javascript__` is not defined on the class until something sets it, and
+    # `__css__` only exists once `panel.io.ipywidget` has been imported, so
+    # restore "absent" as absent rather than as None.
+    saved_lists = {name: IPyWidget.__dict__.get(name, missing) for name in ("__javascript__", "__css__")}
+    try:
+        yield IPyWidget
+    finally:
+        descriptor.property._default = saved_default
+        for name, value in saved_lists.items():
+            if value is missing:
+                if name in IPyWidget.__dict__:
+                    delattr(IPyWidget, name)
+            else:
+                setattr(IPyWidget, name, value)
+
+
+def _instance(IPyWidget):
+    """A real model instance.
+
+    `widget=None` is not an option: the constructor calls `get_view_spec()` on
+    it. A plain Button needs no ipyleaflet and no network.
+
+    If this line raises `TypeError: 'str' object is not callable`, something
+    assigned to the property's `_raw_default`, which is a METHOD and not a
+    value. That arrives as a test *error* rather than a failure, and the
+    traceback points into Bokeh rather than at the cause, so: the fix belongs in
+    `panel_assets._repoint_widget_cdn`, which must set `_default` and nothing
+    else.
+    """
+    import ipywidgets
+
+    return IPyWidget(widget=ipywidgets.Button(description="x"))
+
+
+def test_the_widget_cdn_is_repointed_on_a_real_model_instance(real_bridge, monkeypatch):
+    """The whole point of F18: no page may fetch widget JS from unpkg.com."""
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    # Unpatched, the default really is the public CDN - so this test is known to
+    # discriminate, rather than passing because the assertion is weak.
+    assert _instance(IPyWidget).cdn == "https://unpkg.com"
+
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    assert panel_assets.localise_ipywidget_assets() is True
+
+    model = _instance(IPyWidget)
+    assert "unpkg.com" not in model.cdn
+    assert model.cdn == f"{ASSET_BASE}/vendor/npm"
+    # Literally what gets serialised to the browser.
+    assert model.properties_with_values(include_defaults=True)["cdn"] == model.cdn
+
+
+def test_the_obvious_patch_is_a_no_op(real_bridge):
+    """`IPyWidget.cdn.default_value = url` invents an attribute Bokeh never reads.
+
+    Kept as a one-line proof that the plausible fix does nothing. If a Bokeh
+    upgrade ever makes `default_value` exist, this fails - which is what we
+    want: it would mean there is now a second, public-looking place to set
+    this, and `_repoint_widget_cdn` should be revisited.
+    """
+    IPyWidget = real_bridge
+    assert not hasattr(IPyWidget.cdn, "default_value")
+    # And the other trap: `_raw_default` is a method, not a value.
+    assert callable(IPyWidget.__dict__["cdn"].property._raw_default)
+
+
+def test_class_default_is_the_non_circular_read(real_bridge, monkeypatch):
+    """Bokeh reaches a class default through `class_default()`, not `_default`.
+
+    Asserting on `_default` would only prove our own assignment happened. This
+    goes the way Bokeh goes, so it still fails if a future Bokeh moves the
+    storage.
+    """
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    panel_assets.localise_ipywidget_assets()
+    assert IPyWidget.lookup("cdn").class_default(IPyWidget) == f"{ASSET_BASE}/vendor/npm"
+
+
+def _bridge_module_url(cdn: str, module: str, version: str) -> str:
+    """The URL `ipywidgets_bokeh` builds for a widget module.
+
+    A transcription of `split_package` / `get_cdn_url` from
+    `ipywidgets_bokeh/dist/ipywidgets_bokeh.js`. Note `file_name` defaults to
+    `"index"` with NO extension, and that `version` goes in verbatim - the
+    loader's `widen_version` returns null for a spec that already starts with
+    `^`, so this is the only URL ever tried.
+    """
+    package_name, file_name = module, "index"
+    sep = module.find("/")
+    if sep != -1 and module.startswith("@"):
+        sep = module.find("/", sep + 1)
+    if sep != -1:
+        package_name, file_name = module[:sep], module[sep + 1 :]
+    return f"{cdn}/{package_name}@{version}/dist/{file_name}"
+
+
+def _vendored_path(url: str):
+    """Map a served asset URL back to the file in the repo that answers it."""
+    assert url.startswith(ASSET_BASE + "/"), url
+    return REPO / "metviz" / "assets" / url[len(ASSET_BASE) + 1 :]
+
+
+def test_jupyter_leaflet_is_vendored_at_the_url_the_bridge_will_request():
+    """A Python test cannot see the browser fetch, but it can see a 404.
+
+    The layout is dictated by the loader, not chosen: get the directory name or
+    the extension wrong and the browser 404s against our own host instead of
+    succeeding against unpkg - which is invisible to every other check here,
+    and shows up only as a map that silently fails to draw.
+    """
+    from ipyleaflet import Map
+
+    leaflet_map = Map()
+    url = _bridge_module_url(
+        f"{ASSET_BASE}/vendor/npm",
+        leaflet_map._view_module,
+        leaflet_map._view_module_version,
+    )
+    path = _vendored_path(url)
+    assert path.is_file(), f"the bridge will request {url}, which nothing answers"
+    head = path.read_text(errors="ignore")[:400]
+    # It must be the AMD build from npm, not the JupyterLab federated bundle
+    # that the ipyleaflet wheel ships (which the loader cannot use).
+    assert head.lstrip().startswith("/*!") or "define(" in head, head[:120]
+    assert 'define(["module","@jupyter-widgets/base"]' in head, head[:200]
+
+
+def test_every_asset_the_vendored_bundle_references_is_vendored_too():
+    """The bundle resolves its hashed assets against its own directory.
+
+    `module.uri` -> webpack `publicPath`, so a missing PNG is fetched from us
+    and 404s. Parsed out of the bundle rather than listed by hand, so an
+    upgrade that changes the hashes cannot pass this quietly.
+    """
+    import re
+
+    from ipyleaflet import Map
+
+    leaflet_map = Map()
+    url = _bridge_module_url(
+        f"{ASSET_BASE}/vendor/npm",
+        leaflet_map._view_module,
+        leaflet_map._view_module_version,
+    )
+    bundle = _vendored_path(url)
+    referenced = set(re.findall(r'\.p\s*\+\s*"([^"]+)"', bundle.read_text(errors="ignore")))
+    assert referenced, "expected the bundle to reference at least one hashed asset"
+    for name in sorted(referenced):
+        assert (bundle.parent / name).is_file(), f"{name} is referenced but not vendored"
+
+
+def test_our_static_handler_actually_answers_that_url():
+    """Closest thing to the browser check that still runs offline.
+
+    The tests above prove the pointer moved and that a file sits at the right
+    path. This one proves the server we actually run answers the request, by
+    mounting `metviz/assets` through the same `StaticFileHandler` that
+    `panel serve --static-dirs assets=/assets` uses. A wrongly laid-out tree
+    404s against our own host instead of succeeding against unpkg, and that is
+    invisible to every other check in this file.
+
+    What it still does not prove: that the browser *made* the request. Only a
+    page load with the console open, or the CSP report stream, can show that.
+    """
+    import asyncio
+
+    from ipyleaflet import Map
+    from tornado.httpclient import AsyncHTTPClient, HTTPClientError
+    from tornado.web import Application, StaticFileHandler
+
+    leaflet_map = Map()
+    url = _bridge_module_url(
+        f"{ASSET_BASE}/vendor/npm",
+        leaflet_map._view_module,
+        leaflet_map._view_module_version,
+    )
+    request_path = "/panel/assets/" + url[len(ASSET_BASE) + 1 :]
+    assets = REPO / "metviz" / "assets"
+
+    async def fetch_all():
+        app = Application([(r"/panel/assets/(.*)", StaticFileHandler, {"path": str(assets)})])
+        server = app.listen(0, address="127.0.0.1")
+        port = next(iter(server._sockets.values())).getsockname()[1]
+        client = AsyncHTTPClient()
+        try:
+            out = {}
+            for label, path in (("module", request_path), ("extensioned", request_path + ".js")):
+                try:
+                    response = await client.fetch(f"http://127.0.0.1:{port}{path}")
+                    out[label] = (response.code, len(response.body))
+                except HTTPClientError as exc:
+                    out[label] = (exc.code, 0)
+            return out
+        finally:
+            server.stop()
+
+    result = asyncio.run(fetch_all())
+    code, size = result["module"]
+    assert code == 200, f"our own server does not serve {request_path} ({code})"
+    assert size > 100_000, f"served {size} bytes; that is not the bundle"
+    # The loader asks for an extensionless path and does not retry with .js.
+    # unpkg answered the extensionless form with a redirect; we must serve it
+    # directly, so the ".js" spelling being absent is the correct state.
+    assert result["extensioned"][0] == 404, "the .js spelling should not be what answers"
