@@ -21,6 +21,12 @@ geographiclib==2.1
 # Maps: common.wms and common.polarmap import ipyleaflet at module level,
 # so the WMS/polar tests do not collect without it.
 ipyleaflet==0.20.0
+# The ipywidgets->Bokeh bridge. Nothing declares it as a dependency (pip's
+# Required-by is empty), but it is what renders every map and it owns the
+# IPyWidget.cdn default that tests/test_panel_assets.py asserts on, so the
+# suite cannot check finding F18 without it. docker/requirements.txt has it
+# unpinned; pinning that one is seq-I5-reproducible-build's work (F8).
+ipywidgets_bokeh==1.8.0
 # Viz stack — needed to import the panel/holoviews-dependent modules under test.
 panel==1.9.3
 hvplot==0.12.2

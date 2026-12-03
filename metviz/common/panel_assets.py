@@ -13,20 +13,30 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Point the ipywidgets bridge at assets we serve, instead of cdnjs.
+"""Point the ipywidgets bridge at assets we serve, instead of a public CDN.
 
 Panel's own resources are already self-hosted (``PANEL_CDN_ROOT`` plus the
-mirror the entrypoint builds). The two that remain come from the ipywidgets
-bridge, which hardcodes cdnjs URLs as class attributes:
+mirror the entrypoint builds). Three things remained on public CDNs, all of
+them reached through ``ipywidgets_bokeh``:
 
-- ``ipywidgets_bokeh.widget.IPyWidget.__javascript__`` -> RequireJS
+- ``ipywidgets_bokeh.widget.IPyWidget.__javascript__`` -> RequireJS (cdnjs)
 - ``IPyWidget.__css__``, patched by ``panel.io.ipywidget`` -> Font Awesome 4
+  (cdnjs)
+- ``IPyWidget.cdn`` -> ``https://unpkg.com``, the base the bridge fetches
+  widget *code* from at runtime (finding F18)
 
-Both are plain lists, so they can be reassigned before the apps serve. Font
-Awesome needs nothing vendored: Panel bundles Font Awesome 5 along with its
-official ``v4-shims`` compatibility stylesheet, which is exactly what the
+The first two are plain lists, so they can be reassigned before the apps serve.
+Font Awesome needs nothing vendored: Panel bundles Font Awesome 5 along with
+its official ``v4-shims`` compatibility stylesheet, which is exactly what the
 hardcoded v4 reference is for. RequireJS has no local copy anywhere, so it is
 vendored in ``metviz/assets/vendor``.
+
+The third is different in kind and is the reason this module exists at all.
+Every page that draws a map renders an ``ipyleaflet`` widget, and the bridge
+loads that widget's JavaScript from ``cdn`` *at runtime*, so the URL appears
+nowhere in our source and ``tests/test_external_origins.py`` cannot see it.
+See ``vendor/npm/README.md`` for the exact URL the bridge builds and why the
+vendored tree is laid out the way it is.
 
 URLs must be absolute. The apps are embedded by other sites, so a relative URL
 would resolve against the embedding page's origin.
@@ -57,6 +67,58 @@ def _panel_dist_url() -> str | None:
     return f"{_PANEL_CDN_ROOT.rstrip('/')}/{JS_VERSION}/dist"
 
 
+# Where the vendored npm tree is served from, relative to METVIZ_ASSET_BASE.
+# The bridge appends "/<package>@<version>/dist/<file>" to this, so it is a
+# base directory and not a file. See vendor/npm/README.md.
+_NPM_SUBPATH = "/vendor/npm"
+
+
+def _repoint_widget_cdn(IPyWidget, url: str) -> None:
+    """Override the class default of ``IPyWidget.cdn`` to *url*.
+
+    ``cdn`` is a **Bokeh property**, not a plain list like ``__javascript__``,
+    so none of the obvious ways to set it work and the wrong ones fail
+    *silently*. Verified against Bokeh 3.9.1 / ipywidgets_bokeh 1.8.0:
+
+    - ``IPyWidget.cdn = url`` replaces the ``PropertyDescriptor`` and breaks
+      the property outright.
+    - ``IPyWidget.cdn.default_value = url`` is the trap: ``default_value`` does
+      not exist on the descriptor (``hasattr`` is ``False``), so that line
+      invents an attribute Bokeh never reads, raises nothing, and leaves the
+      default at ``https://unpkg.com``. It looks exactly like a working fix.
+    - ``...property._default = url`` is what takes, and it is the only thing
+      assigned here.
+    - ``...property._raw_default`` must NOT be assigned. It is a *method* that
+      returns ``_default``; storing a string there makes the property raise
+      ``TypeError: 'str' object is not callable`` on construction.
+
+    ``_default`` is a private Bokeh attribute and there is no public route to
+    it: ``cdn`` is a documented *constructor* parameter, but Panel builds these
+    models itself (``panel.pane.ipywidget.IPyWidget._get_ipywidget`` passes only
+    its own pane params), so nothing of ours is at the construction site to pass
+    ``cdn=``. The class default is therefore the only lever, which is why
+    ``tests/test_panel_assets.py`` asserts on a real model instance: that test
+    is the only thing standing between us and a silent regression on the next
+    Bokeh upgrade.
+    """
+    try:
+        descriptor = IPyWidget.__dict__["cdn"]
+    except KeyError:  # pragma: no cover - the property would have to be renamed
+        logger.warning("IPyWidget has no 'cdn' property; widget JS stays on the public CDN")
+        return
+    descriptor.property._default = url
+    # The non-circular read: this is the route Bokeh itself takes to a class
+    # default (class_default -> themed_default -> _raw_default() -> _default).
+    # Reading back _default would only prove the assignment happened.
+    actual = IPyWidget.lookup("cdn").class_default(IPyWidget)
+    if actual != url:
+        logger.warning(
+            "could not repoint IPyWidget.cdn (reads %r, wanted %r); widget JS stays on the public CDN",
+            actual,
+            url,
+        )
+
+
 def localise_ipywidget_assets() -> bool:
     """Repoint the bridge's CDN assets locally. Returns True if anything changed.
 
@@ -83,7 +145,9 @@ def localise_ipywidget_assets() -> bool:
             logger.warning("PANEL_CDN_ROOT not usable; Font Awesome stays on the public CDN")
 
         if _ASSET_BASE and "://" in _ASSET_BASE:
-            IPyWidget.__javascript__ = [f"{_ASSET_BASE.rstrip('/')}/vendor/require.min.js"]
+            base = _ASSET_BASE.rstrip("/")
+            IPyWidget.__javascript__ = [f"{base}/vendor/require.min.js"]
+            _repoint_widget_cdn(IPyWidget, f"{base}{_NPM_SUBPATH}")
             changed = True
         else:
             logger.warning("METVIZ_ASSET_BASE not usable; RequireJS stays on the public CDN")
