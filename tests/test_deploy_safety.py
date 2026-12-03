@@ -25,6 +25,7 @@ modules stayed as they were.
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 
@@ -88,3 +89,59 @@ def test_dev_keeps_the_conveniences(compose):
     text = (REPO / compose).read_text()
     assert "TEMPLATE_AUTO_RELOAD: '1'" in text
     assert "PANEL_AUTORELOAD: '1'" in text
+
+
+def _traefik_block(yaml_text: str) -> str:
+    """Run deploy.sh's own awk extractor, so the test cannot drift from it."""
+    import re
+    import subprocess
+
+    script = (REPO / "docker" / "deploy.sh").read_text()
+    match = re.search(r"\|\s*awk '(/\^  traefik:.*?)'\s*\n", script, re.S)
+    assert match, "could not find the traefik block extractor in deploy.sh"
+    return subprocess.run(
+        ["awk", match.group(1)], input=yaml_text, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_traefik_block_extractor_covers_exactly_that_service():
+    """Over-matching would recreate traefik needlessly; under-matching ships a
+    broken router, which is how the CORS headers once silently disappeared."""
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    block = _traefik_block(compose)
+
+    assert block.strip(), "extracted nothing"
+    # Everything that only traefik's own container can provide.
+    for middleware in ("secure-headers", "met-nets", "deny-edge", "panel-cors", "traefik-auth"):
+        assert f"middlewares.{middleware}" in block, middleware
+    assert "traefik-dashboard" in block
+    # And no other service's definition. Matched as YAML keys at service
+    # indentation, not as substrings: the comments legitimately mention
+    # things like http://ncapp:8000.
+    service_keys = [ln for ln in block.splitlines() if re.match(r"^  [A-Za-z0-9_-]+:\s*$", ln)]
+    assert service_keys == ["  traefik:"], service_keys
+    for other in ("routers.panel-static", "routers.api-public", "routers.api-deny"):
+        assert other not in block, other
+
+
+def test_traefik_block_notices_a_middleware_change():
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    before = _traefik_block(compose)
+    after = _traefik_block(compose.replace("panel-cors", "panel-cors-renamed"))
+    assert before != after
+
+
+def test_traefik_block_ignores_changes_to_other_services():
+    """A router rule on ncview is applied when ncview is recreated."""
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    before = _traefik_block(compose)
+    after = _traefik_block(compose.replace("PathPrefix(`/panel/assets`)", "PathPrefix(`/panel/elsewhere`)"))
+    assert before == after
+
+
+def test_deploy_recreates_traefik_when_it_cannot_tell():
+    """Unparseable config must fail towards recreating, not towards skipping."""
+    script = (REPO / "docker" / "deploy.sh").read_text()
+    assert 'if [ -z "$before" ] || [ -z "$after" ]; then' in script
+    guard = script[script.index('if [ -z "$before" ]'):]
+    assert "SERVICES+=(traefik)" in guard[: guard.index("elif")]
