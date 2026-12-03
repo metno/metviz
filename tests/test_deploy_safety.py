@@ -306,12 +306,25 @@ def test_frame_ancestors_is_not_folded_into_the_report_only_policy():
 def test_the_policy_allows_exactly_the_two_declared_origins():
     """D-002: a third third-party origin needs a new decision record, not a
     commit. The offline test that walks the shipped assets is WP-1's; this
-    one pins the policy that enforces the same set at the edge."""
+    one pins the policy that enforces the same set at the edge.
+
+    EQUALITY, not containment, and over the whole policy rather than one
+    directive. A subset check would say "the declared ones are present",
+    which a reintroduced CDN passes happily -- and F9 is precisely that the
+    self-hosting of #17 and b8ae819 was never enforced. So a host added to
+    img-src, script-src, connect-src or anywhere else fails here.
+    """
     policy = _csp_label("contentSecurityPolicyReportOnly")
     for origin in DECLARED_ORIGINS:
         assert origin in policy, origin
-    hosts = set(re.findall(r"https?://[^\s;']+", policy))
-    assert hosts == set(DECLARED_ORIGINS), f"undeclared origin in the CSP: {hosts - set(DECLARED_ORIGINS)}"
+
+    # ws/wss as well as http/https: connect-src is where a WebSocket to
+    # somewhere else would go, and it would not look like an http:// URL.
+    found = set(re.findall(r"(?:https?|wss?)://[^\s;']+", policy))
+    # Our own origin is the one allowed non-'self' spelling: Panel's
+    # WebSocket needs the scheme written out.
+    allowed = set(DECLARED_ORIGINS) | {"wss://${PUBLIC_HOST}"}
+    assert found == allowed, f"undeclared origin in the CSP: {found - allowed}"
 
 
 def test_the_policy_reports_where_the_app_can_receive_them():
