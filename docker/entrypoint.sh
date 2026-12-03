@@ -95,6 +95,15 @@ fi
 #   python3 -c "import secrets; print(secrets.token_hex(32))"
 # and put it in .env as PANEL_COOKIE_SECRET.
 #
+# NOT passed as --cookie-secret: PANEL_COOKIE_SECRET is the environment
+# variable Panel's own serve command reads for this option, and Bokeh refuses
+# to start when a value arrives both ways -- "Supply cookie secret either
+# using environment variable or via explicit argument, not both". That took
+# the Panel apps to 502 in a crash loop when this landed, which is how we
+# know. Passing it only in the environment is better anyway: a secret on a
+# command line is readable in `ps` by every process on the host. So the flag
+# is absent on purpose, and the variable below is what carries the value.
+#
 # Dev is allowed to be careless on purpose: PANEL_AUTORELOAD is only ever set
 # in docker-compose.yml, so it is the one signal here that says "not
 # production" without needing a second variable to be kept in step.
@@ -118,5 +127,5 @@ fi
 # X-Forwarded-Proto/Host (so it emits wss:// + the public host). The allowed
 # WebSocket origin defaults to '*' (dev/VPN); in production set
 # PANEL_ALLOW_ORIGIN to the public host, e.g. metviz.metsis-dev.k8s.met.no.
-panel serve ${PREFIX_ARG} --use-xheaders ${AUTORELOAD_ARG} --port ${PORT} --cookie-secret "${PANEL_COOKIE_SECRET}" --address 0.0.0.0 --log-level ${LOG_LEVEL} --index /assets/custom_index.html --static-dirs assets=/assets ${CDN_STATIC_ARG} ${ORIGIN_ARGS}  /TSP /TRJ /Catalog /OGC_client --index-titles /TSP="NC-Visualization Tool" /TRJ="Trajectory" /Catalog="Search Catalog" /OGC_client="OGC Client"
+panel serve ${PREFIX_ARG} --use-xheaders ${AUTORELOAD_ARG} --port ${PORT} --address 0.0.0.0 --log-level ${LOG_LEVEL} --index /assets/custom_index.html --static-dirs assets=/assets ${CDN_STATIC_ARG} ${ORIGIN_ARGS}  /TSP /TRJ /Catalog /OGC_client --index-titles /TSP="NC-Visualization Tool" /TRJ="Trajectory" /Catalog="Search Catalog" /OGC_client="OGC Client"
 # /OGC_client="OGC Client" /daily="Sea Ice Daily" /monthly="Sea Ice Monthly" /monthlymod="Sea Ice Model" /anymap="Anymap"
