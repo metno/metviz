@@ -103,6 +103,24 @@ Panel app (internal service address OK), but `DOWNLOAD_ENDPOINT` is put into a
 link shown in the user's browser, so it must be browser-reachable (the public
 host in production).
 
+### Declared browser origins
+
+A MetViz page may make the browser fetch from exactly three origins: our own
+(`'self'`, `metviz.met.no`), `tile.openstreetmap.org` (the Mercator station
+basemap) and `wms.gebco.net` (the polar-stereographic bathymetry basemap).
+Everything else is served by us — Panel's dist is mirrored under
+`PANEL_CDN_ROOT` and the ipywidgets bridge's two cdnjs assets are repointed at
+`METVIZ_ASSET_BASE` by `common/panel_assets.py`, with RequireJS vendored in
+`metviz/assets/vendor/`. So the property is **"zero external origin with two
+declared exceptions"**, never "zero external origin" flat. This is decision
+record `D-002`: a fourth origin needs a new record, not a commit.
+`tests/test_external_origins.py` is what keeps it — it checks every fetching
+position in the shipped assets, templates and Python against that set, and
+makes every other absolute URL in them name the rule that says a browser does
+not fetch it (a licence link, an XML namespace, an `<a href>`, a server-side
+OPeNDAP/CSW endpoint). Server-side dataset fetches are a different control,
+`common/urls.py:validate_dataset_url`.
+
 ## Conventions
 
 - Apps are **directory-served Panel apps**: code at module top level runs at
