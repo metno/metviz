@@ -44,10 +44,14 @@ import pandas as pd
 import panel as pn
 from common.data import load_data
 from common.logging_utils import create_logger
+from common.panel_assets import localise_ipywidget_assets
 from common.redirect import Redirector
 from common.routing import target_app_for
 
 pn.extension(sizing_mode="stretch_width")
+
+# Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
+localise_ipywidget_assets()
 
 logger = create_logger(__name__)
 
