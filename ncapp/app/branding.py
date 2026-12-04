@@ -48,7 +48,8 @@ LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
 COPYRIGHT = "Copyright © 2025 MET Norway"
 
 _BRANDS_DIR = Path(__file__).parent / "brands"
-_ASSETS_DIR = Path(os.environ.get("METVIZ_ASSETS_DIR", "/assets"))
+#: Shared with main.py, which serves the site icons from the same directory.
+ASSETS_DIR = Path(os.environ.get("METVIZ_ASSETS_DIR", "/assets"))
 
 _FALLBACK_COLORS = {
     "header_background": "#003366",
@@ -88,7 +89,7 @@ _BUILTIN_DEFAULT = Brand(
 @lru_cache(maxsize=32)
 def _logo_data_uri(filename: str) -> str | None:
     """Return *filename* from the assets dir as a data URI, or None if unreadable."""
-    path = _ASSETS_DIR / filename
+    path = ASSETS_DIR / filename
     try:
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
     except OSError as exc:

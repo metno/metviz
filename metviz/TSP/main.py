@@ -63,7 +63,7 @@ from common.data_access import build_data_access
 from common.dataprep import datetime_coords
 from common.html import esc
 from common.logging_utils import create_logger
-from common.panel_assets import asset_url, localise_ipywidget_assets
+from common.panel_assets import asset_url, localise_ipywidget_assets, set_app_icons
 from common.plotting import plot, plot_quadmesh
 from common.stations import (
     first_valid_station,
@@ -95,6 +95,9 @@ pn.extension(
 
 # Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
 localise_ipywidget_assets()
+
+# Tab icon: Panel's own fallback is a relative favicon.ico that nothing serves.
+set_app_icons()
 
 # On viewports >= 800 px tall the page should not scroll — the content is
 # designed to fit within that height.  Below 800 px a scrollbar is acceptable.

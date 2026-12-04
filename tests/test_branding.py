@@ -144,7 +144,7 @@ def test_empty_registry_falls_back_to_builtin(tmp_path, monkeypatch):
 def test_missing_logo_gives_text_only_header(tmp_path, monkeypatch):
     import branding
 
-    monkeypatch.setattr(branding, "_ASSETS_DIR", tmp_path / "absent")
+    monkeypatch.setattr(branding, "ASSETS_DIR", tmp_path / "absent")
     branding._logo_data_uri.cache_clear()
     brand = branding.Brand(key="x", product="P", org="O", org_url="https://o.test", logo="nope.png")
     assert brand.logo_data_uri is None

@@ -477,7 +477,14 @@ services:
       # that seq-I4-enforce-limits depends on collects nothing from anyone
       # outside MET - which is most of the traffic the soak exists to see.
       # seq-I2-real-client-ips: this is why.
-      - "traefik.http.routers.api-public.rule=Host(`metviz.met.no`) && (PathPrefix(`/TSP`) || PathPrefix(`/TRJ`) || PathPrefix(`/results`) || PathPrefix(`/file_results`) || PathPrefix(`/csp-report`))"
+      #
+      # /favicon.ico and /apple-touch-icon.png are exact Path matches, not
+      # prefixes: they are two files, and a PathPrefix would hand this router
+      # anything beginning with those names. Public because the browser that
+      # asks for them is the visitor's, on every page of every embedding
+      # site; behind the met-nets catch-all they would 404 for most people
+      # the moment MET_IP_RANGES is ever set.
+      - "traefik.http.routers.api-public.rule=Host(`metviz.met.no`) && (PathPrefix(`/TSP`) || PathPrefix(`/TRJ`) || PathPrefix(`/results`) || PathPrefix(`/file_results`) || PathPrefix(`/csp-report`) || Path(`/favicon.ico`) || Path(`/apple-touch-icon.png`))"
       - traefik.http.routers.api-public.entrypoints=websecure
       - traefik.http.routers.api-public.tls.certresolver=le
       - traefik.http.routers.api-public.priority=200

@@ -89,6 +89,20 @@
     .site-footer .sep { opacity: .45; margin: 0 .45rem; }
 {% endmacro %}
 
+{#
+  Tab icon. Brand-aware on purpose: these pages already carry the embedding
+  site's name, logo and colours, so the tab should not say ADC while the
+  header says something else. The data URI is the same bytes the header
+  shows, and costs no extra request -- ncapp has no static mount, and a page
+  shown when something is broken should not depend on another service.
+
+  A brand with no logo falls through to /favicon.ico at the origin, which
+  ncapp serves from the ADC default.
+#}
+{% macro icons(b) %}
+    {% if b.logo_data_uri %}<link rel="icon" href="{{ b.logo_data_uri }}">{% endif %}
+{% endmacro %}
+
 {% macro header(b) %}
 <header class="brand-bar">
     {% if b.logo_data_uri %}

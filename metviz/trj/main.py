@@ -39,7 +39,7 @@ import xarray as xr
 from bokeh.models import HoverTool
 from common.data_access import build_data_access
 from common.html import esc
-from common.panel_assets import asset_url, localise_ipywidget_assets
+from common.panel_assets import asset_url, localise_ipywidget_assets, set_app_icons
 from common.polarmap import GEBCO_POLAR_STEREO_NORTH_CRS, gebco_north_wms_layer
 from common.trajectory import (
     drop_missing_positions,
@@ -61,6 +61,9 @@ pn.extension(
 
 # Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
 localise_ipywidget_assets()
+
+# Tab icon: Panel's own fallback is a relative favicon.ico that nothing serves.
+set_app_icons()
 hv.extension("bokeh")
 
 PLOT_HEIGHT = 700
