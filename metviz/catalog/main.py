@@ -43,6 +43,7 @@ if _COMMON_ROOT not in sys.path:
 import pandas as pd
 import panel as pn
 from common.data import load_data
+from common.examples import EXAMPLE_RESOURCES
 from common.logging_utils import create_logger
 from common.panel_assets import localise_ipywidget_assets, set_app_icons
 from common.redirect import Redirector
@@ -62,18 +63,6 @@ logger = create_logger(__name__)
 # in production; empty when served at the root, as in dev). The catalog redirects
 # straight to the Panel app (/panel/TSP), not the FastAPI embed page (/api/TSP).
 _PANEL_PREFIX = os.environ.get("PANEL_PREFIX", "")
-
-# Example datasets, grouped by featureType, offered until CSW search lands.
-EXAMPLE_RESOURCES = {
-    "Time Series 1": "https://thredds.met.no/thredds/dodsC/arcticdata/infranor/UiO-Kongsvegen-AWS/UiO-Kongsvegen-AWS-sw200-agg.ncml",
-    "Time Series 2": "https://thredds.met.no/thredds/dodsC/arcticdata/obsSynop/01008",
-    "Profile 1": "https://opendap1.nodc.no/thredds/dodsC/chemistry/StationM/StationM_2008_2019_v2.nc",
-    "Profile 2": "https://opendap1.nodc.no/thredds/dodsC/chemistry/StationM/StationM_2008_2019_v1.nc",
-    "Time Series Profile 1": "https://thredds.met.no/thredds/dodsC/arcticdata/frost2netcdf-permafrost/SN99868/SN99868-aggregated.ncml",
-    "Time Series Profile 2": "https://thredds.met.no/thredds/dodsC/arcticdata/met.no/obs-temp/obs-temp_20892.nc",
-    "Trajectory 1": "https://thredds.met.no/thredds/dodsC/arcticdata/arctic-passion/UiT-drifters/AWS-ITO/aws_2022.nc",
-    "Trajectory 2": "https://thredds.met.no/thredds/dodsC/arcticdata/arctic-passion/UiT-drifters/SIMBA/simba-510_air-temperature2022.nc",
-}
 
 redirector = Redirector()
 resources_df = pd.DataFrame.from_dict(EXAMPLE_RESOURCES, orient="index", columns=["URL"])

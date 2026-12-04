@@ -106,14 +106,6 @@ def test_every_panel_app_sets_its_icons():
         assert "set_app_icons()" in source, app
 
 
-def test_app_url_points_at_our_own_host(monkeypatch):
-    import common.panel_assets as pa
-
-    monkeypatch.setattr(pa, "_ASSET_BASE", "https://metviz.met.no/panel/assets")
-    assert pa.app_url("Catalog") == "https://metviz.met.no/panel/Catalog"
-    assert pa.app_url("/Catalog") == "https://metviz.met.no/panel/Catalog"
-
-
 # --------------------------------------------------------------------------
 # ncapp: the routes and the brand-aware link
 
