@@ -48,16 +48,22 @@ the loader guards its `paths` config with a `Set` keyed on the module name, so
 it configures exactly once." The claim about the loader is correct; the
 conclusion drawn from it was not. Configuring once says nothing about *which*
 version string wins that one call, and that was the only thing that mattered.
-Production's own access log settled it: the browser asked **our host** for
-`jupyter-leaflet@0.20.0/dist/index.js`, which 404'd because only `@^0.20` was
-vendored.
+What settled it was two real page loads, measured in Traefik's log by
+User-Agent: the browser asks for `@^0.20/dist/index.js` and gets 200, one
+request per load. An earlier reading of that log attributed a `@0.20.0` 404 to
+the browser; every `@0.20.0` line in it is `curl/8.18.0` from this host's own
+egress address, i.e. our own probes - one of them the check that went looking
+for exactly that behaviour. Reading the User-Agent column would have shown it
+immediately.
 
 Python sends the declared range — `ipyleaflet` sets both
 `_view_module_version` and `_model_module_version` to `"^0.20"`, and the string
-`0.20.0` appears nowhere in the serialised document — so the resolved version
-is produced browser-side and cannot be predicted from here. Hence `@^0.20` and
-`@0.20.0`, each with both file spellings: four paths, one bundle. git stores
-identical content once, so the four cost a single blob in the repository.
+`0.20.0` appears nowhere in the serialised document — and the browser requests
+that same range. `@0.20.0` is therefore vendored as a **hedge, not a
+response**: `docker/requirements.txt` pins neither `ipyleaflet` nor the bridge
+(finding F8), so an image rebuild can move the version segment with no change
+of ours. Same argument as the two file spellings, and it costs nothing: four
+paths, one bundle, and git stores identical content once, so a single blob.
 
 That paragraph was also cited as the reason a production deploy was safe. A
 claim about what the browser requests needs a browser, or at minimum a server
