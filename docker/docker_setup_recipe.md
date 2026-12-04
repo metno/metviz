@@ -184,8 +184,16 @@ chmod 600 .env
 grep -q '^\.env$' .gitignore 2>/dev/null || echo '.env' >> .gitignore
 ```
 
-> App code is bind-mounted (the images bake only deps), so the repo must live on
-> the machine.
+> **No longer true: the images carry the application code** (`D-003`). The app
+> images `COPY` the four Panel apps, `metviz/common`, the assets and the
+> entrypoint, so the production compose file mounts no code and an edit to the
+> checkout changes nothing until a rebuild. The repository still has to be on
+> the build machine, because the build context is the repository root -- but a
+> checkout is no longer what is being served.
+>
+> The compose file quoted in the next section predates that change and is kept
+> only as an illustration of the proxy and routing shape. Read
+> `docker-compose.prod.yml` for what is actually deployed.
 
 ---
 
@@ -354,9 +362,23 @@ confirm it redirects to `/api/TSP?url=…`, the plot renders (WebSocket 101 to
 ```bash
 cd /opt/metviz; C="docker compose -f docker-compose.prod.yml"
 $C ps; $C logs -f traefik ncapp ncview
-git pull && $C up -d --build        # deploy code (bind-mounted)
 $C down
 ```
+
+**Deploying is `docker/deploy.sh`, not `git pull`.** The code is in the image,
+so a pull changes nothing that is running. The script refuses a dirty tree and
+any branch but `main`, builds, moves `metviz/<app>:production` to what it
+built, recreates, runs five checks and then verifies that each container
+reports the commit it was meant to deploy. If a check fails it restores the
+previous commit *and* the previous image. To undo a finished deploy:
+
+```bash
+docker/deploy.sh --rollback          # previous image back, no rebuild
+```
+
+`docker/build.sh` builds without deploying. It builds each service's pinned
+base only when that service's requirements file has changed -- the base is
+tagged with a hash of that file -- so an ordinary code build is seconds.
 
 **Back up:** `redis-data` + `.env` (the signing key). `download-data` is
 TTL-swept and ephemeral.
