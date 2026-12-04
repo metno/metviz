@@ -488,8 +488,9 @@ def test_our_static_handler_actually_answers_that_url():
             for label, path in (
                 ("fetch", request_path),
                 ("requirejs", request_path + ".js"),
-                # The spelling production's access log actually recorded, and
-                # which 404'd against our own host.
+                # The resolved-version spelling. Served as a hedge against the
+                # version segment moving (F8), not because a browser was seen
+                # asking for it - see test_both_version_spellings_are_vendored.
                 ("resolved-fetch", resolved),
                 ("resolved-requirejs", resolved + ".js"),
             ):
@@ -515,21 +516,25 @@ def test_our_static_handler_actually_answers_that_url():
 
 
 def test_both_version_spellings_are_vendored():
-    """The resolved version must be served as well as the declared range.
+    """Both version spellings are served, as defence against the segment moving.
 
-    Production's access log caught the browser asking our host for
-    `jupyter-leaflet@0.20.0/dist/index.js` while only `@^0.20` was vendored, so
-    it 404'd. The declared range is what Python sends (`_view_module_version`
-    is `"^0.20"`; the string `0.20.0` appears nowhere in the document), so the
-    resolved version is produced browser-side and we cannot predict which one
-    is requested. Serve both, for the same reason both file spellings are
-    served: predicting it is what went wrong.
+    **Not because a browser was ever seen asking for `@0.20.0`.** An earlier
+    version of this docstring said production's access log caught exactly that.
+    It did not: every `@0.20.0` line in that log is `curl/8.18.0` from this
+    host's own egress address - our own probes, one of them the very check that
+    went looking for the behaviour. The browser lines, measured twice on real
+    page loads, are `@^0.20/dist/index.js` at 200, one request per load. The
+    declared range is what the document carries and what the browser asks for.
 
-    `vendor/npm/README.md` once argued the `@0.20.0` URL was unpkg resolving the
-    range and not a request we must answer. The claim about the loader was
-    right - it configures `paths` once per module name - but the conclusion was
-    wrong, because configuring once says nothing about *which* version string
-    wins that one call.
+    The honest justification is `docker/requirements.txt` pinning neither
+    `ipyleaflet` nor `ipywidgets_bokeh` (finding F8). The version segment comes
+    from whatever `_view_module_version` the installed `ipyleaflet` declares, so
+    an image rebuild can change it with no change of ours - exactly the argument
+    for serving both *file* spellings, and it costs nothing here because git
+    stores the identical bundle once.
+
+    So this test pins a cheap hedge, not an observed request. If the hedge is
+    ever dropped, nothing in this file should claim a browser asked for it.
     """
     import hashlib
 
