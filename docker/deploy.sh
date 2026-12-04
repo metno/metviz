@@ -18,7 +18,15 @@
 # immutable record is a <commit-sha> tag on the same image, plus an
 # org.opencontainers.image.revision label this script reads back off the
 # running container: a deploy that reports success has PROVED that what is
-# running is the commit it deployed.
+# running is the commit it deployed. That proof is unconditional, and it counts
+# how many services it checked, because the way it failed in practice was not a
+# wrong answer -- it was never running at all.
+#
+# A rollback is a ONE-SHOT lever, and the script says so rather than pretending.
+# It can only move :production onto :production-previous; it cannot advance the
+# anchor, because once production is on the known-good image there is nothing
+# better to go back to. A second --rollback is therefore refused instead of
+# re-tagging an image to itself and reporting success.
 #
 # Usage:
 #   docker/deploy.sh                 # fetch, build, deploy, check (default)
@@ -49,6 +57,8 @@ EXPLICIT_SERVICES=$([ ${#SERVICES[@]} -gt 0 ] && echo yes || echo no)
 [ ${#SERVICES[@]} -eq 0 ] && SERVICES=(ncapp ncview worker)
 
 fail() { echo "deploy: $*" >&2; exit 1; }
+# For the screen only; every comparison in this script is on full values.
+short() { [ -n "${1:-}" ] && printf '%s' "${1:0:12}" || printf none; }
 
 # Which image repo each service runs. ncapp and worker share one image -- the
 # same artifact with a different command -- so they roll back together, which
@@ -117,17 +127,47 @@ smoke_checks() {
 # been a no-op, the tag could point where it did before, or compose could have
 # left a container alone. The image says which commit it was built from, so
 # ask the container.
-check_revision() { # service, expected revision
-  local cid got
-  cid="$($COMPOSE ps -q "$1" 2>/dev/null | head -1)"
+# Two questions, not one. The label says which commit the image was built from;
+# the image id says whether the container is running the image that the
+# `:production` tag names. Neither implies the other, and the pair is what makes
+# a silent compose build visible: compose resolves `build:` itself and will
+# build an image and move `:production` onto it without ever calling
+# `build.sh`, so that image carries no GIT_REVISION and reports
+# `revision=unknown` while the two ids still agree.
+check_revision() { # service, expected revision ('' = whatever :production says)
+  local svc="$1" want="$2" cid got repo tagged running ok=true
+  repo="$(repo_for "$svc")"
+  cid="$($COMPOSE ps -q "$svc" 2>/dev/null | head -1)"
   if [ -z "$cid" ]; then
-    printf '  %-34s %s\n' "revision $1" "no container"
+    printf '  %-34s %s\n' "revision $svc" "no container"
     return 1
   fi
   got="$(docker inspect "$cid" \
          --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
-  printf '  %-34s %s (want %s)\n' "revision $1" "${got:0:8}" "${2:0:8}"
-  [ "$got" = "$2" ]
+
+  # With --no-build the images in place are deliberately not HEAD's, so the
+  # question becomes "is the container running the image the tag names", and the
+  # expected revision is the one that image itself carries.
+  if [ -z "$want" ]; then
+    want="$(docker inspect "${repo}:production" \
+            --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
+  fi
+
+  tagged="$(docker inspect "${repo}:production" --format '{{.Id}}' 2>/dev/null || true)"
+  running="$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null || true)"
+
+  # Shortened for the screen, compared in full. An absent value prints as
+  # "none" rather than as blank, because "no label at all" is precisely the
+  # symptom of an image that compose built behind this script's back.
+  printf '  %-30s %-14s (want %s)\n' "revision $svc" \
+    "$(short "$got")" "$(short "$want")"
+  [ -n "$got" ] && [ "$got" = "$want" ] || ok=false
+
+  printf '  %-30s %-14s (tag  %s)\n' "image $svc" \
+    "$(short "${running#sha256:}")" "$(short "${tagged#sha256:}")"
+  [ -n "$running" ] && [ "$running" = "$tagged" ] || ok=false
+
+  [ "$ok" = true ]
 }
 
 # ---------------------------------------------------------------------------
@@ -137,6 +177,17 @@ if [ "$MODE" = rollback ]; then
   for repo in $(repos_for_services); do
     have_image "${repo}:production-previous" \
       || fail "no ${repo}:production-previous to roll back to"
+    # A rollback moves :production onto :production-previous and cannot advance
+    # the anchor -- once you are on the known-good image there is nothing better
+    # to return to. So a SECOND rollback would re-tag an image to itself,
+    # recreate, pass every check and report "rolled back and serving" having
+    # changed nothing. Refuse instead, because the operator needs to know this
+    # is not the lever any more. Seen 2026-12-04, when the first rehearsal left
+    # ncview with both tags on one image.
+    if [ "$(docker inspect "${repo}:production" --format '{{.Id}}' 2>/dev/null || true)" \
+       = "$(docker inspect "${repo}:production-previous" --format '{{.Id}}' 2>/dev/null || true)" ]; then
+      fail "${repo}:production is already ${repo}:production-previous, so this rollback would change nothing. Deploy a known-good commit instead: docker/deploy.sh <commit>"
+    fi
   done
   for repo in $(repos_for_services); do
     echo "deploy: ${repo}:production <- :production-previous"
@@ -349,13 +400,30 @@ echo "deploy: checking"
 OK=true
 smoke_checks || OK=false
 
-# And that what is running is what was just built. Skipped when --no-build
-# left older images in place on purpose.
-if [ "$DO_BUILD" = yes ]; then
-  for svc in "${SERVICES[@]}"; do
-    [ -n "$(repo_for "$svc")" ] || continue
-    check_revision "$svc" "$TARGET" || OK=false
-  done
+# And that what is running is what was just built. NEVER skipped: a check you
+# can skip is a check you will skip. On 2026-12-04 this was gated on $DO_BUILD,
+# the gate did not open, and the script printed success while the containers sat
+# on compose-built images labelled revision=unknown with :production-previous
+# never set. With --no-build the expectation softens -- pass '' and each image
+# is held to its own label -- but the check still runs.
+want_rev="$TARGET"
+[ "$DO_BUILD" = yes ] || want_rev=""
+verified=0
+expected=0
+for svc in "${SERVICES[@]}"; do
+  [ -n "$(repo_for "$svc")" ] || continue
+  expected=$((expected + 1))
+  if check_revision "$svc" "$want_rev"; then
+    verified=$((verified + 1))
+  else
+    OK=false
+  fi
+done
+# Belt and braces for the failure mode actually seen, which was not a check
+# answering wrongly but a check that never ran at all.
+if [ "$verified" -ne "$expected" ]; then
+  echo "deploy: verified $verified of $expected services -- not calling this ok" >&2
+  OK=false
 fi
 
 if [ "$OK" = true ]; then

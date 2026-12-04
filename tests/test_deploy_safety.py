@@ -1035,3 +1035,87 @@ def test_the_dangerous_dev_values_are_still_in_the_dev_file():
     dev = (REPO / "docker-compose.yml").read_text()
     assert "change-me-in-production" in dev
     assert '"6379:6379"' in dev
+
+
+def test_the_revision_check_cannot_be_skipped():
+    """A verification step you can skip is a verification step you will skip.
+
+    This one was gated on ``$DO_BUILD``, and on 2026-12-04 the gate did not
+    open: deploy.sh printed success while all three containers sat on images
+    built by *compose* -- which resolves ``build:`` on its own and will move
+    ``:production`` onto an image it built without ever calling ``build.sh``,
+    so that image carries no ``GIT_REVISION`` and reports
+    ``revision=unknown``. ``:production-previous`` was never set and not one
+    ``revision ...`` line was printed.
+
+    The check therefore runs unconditionally, and because the observed failure
+    was a check that never ran rather than one that answered wrongly, the
+    script also counts what it checked and refuses to report success if that
+    count falls short.
+    """
+    code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
+
+    # The loop that verifies must not sit inside a `if [ "$DO_BUILD" = yes ]`.
+    where = code.index("check_revision \"$svc\"")
+    preceding = code[:where]
+    opened = preceding.rindex("if [ \"$DO_BUILD\" = yes ]") if "if [ \"$DO_BUILD\" = yes ]" in preceding else -1
+    if opened != -1:
+        assert preceding.count("\nfi", opened) > 0, (
+            "the revision check is still gated on $DO_BUILD, so a deploy that "
+            "does not take that branch reports success unverified"
+        )
+
+    # And success is reachable only through a count of what was verified.
+    assert "verified" in code and "expected" in code, (
+        "deploy.sh does not count the services it verified, so a check that "
+        "never runs is indistinguishable from a check that passed"
+    )
+    assert '-ne "$expected"' in code, "nothing compares the verified count to the expected one"
+
+
+def test_the_revision_check_compares_the_image_and_not_only_the_label():
+    """The label and the image id answer different questions.
+
+    ``org.opencontainers.image.revision`` says which commit an image was built
+    from. It does not say whether the running container is on the image that
+    ``:production`` names -- compose can leave a container alone, and a tag can
+    be moved by someone other than this script. Both are asserted, so neither
+    a stale container nor an unlabelled compose build can pass.
+    """
+    code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
+    body = code[code.index("check_revision() {") : code.index("\n}", code.index("check_revision() {"))]
+
+    assert "image.revision" in body, "check_revision no longer reads the commit label"
+    assert "{{.Image}}" in body, (
+        "check_revision does not read the running container's image id, so a "
+        "container compose left alone would pass on its label alone"
+    )
+    assert "{{.Id}}" in body and ":production" in body, (
+        "check_revision does not resolve :production, so it has nothing to "
+        "compare the running image against"
+    )
+
+
+def test_a_second_rollback_is_refused_rather_than_reported_as_done():
+    """``--rollback`` is a one-shot lever, and the script has to say so.
+
+    It can only move ``:production`` onto ``:production-previous``; it cannot
+    advance the anchor, because once production is on the known-good image
+    there is nothing better to return to. Left unguarded, the second
+    ``--rollback`` re-tags an image to itself, recreates, passes all five smoke
+    checks and prints "rolled back and serving" having changed nothing at all
+    -- the worst possible answer during an incident. ncview was in exactly that
+    state after the 2026-12-04 rehearsal.
+    """
+    code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
+    rollback = code[code.index('if [ "$MODE" = rollback ]') : code.index("$COMPOSE up -d --force-recreate")]
+
+    assert ":production-previous" in rollback and ":production" in rollback
+    assert "{{.Id}}" in rollback, (
+        "the rollback path never compares the two tags' image ids, so a "
+        "rollback that would change nothing still reports success"
+    )
+    assert "fail " in rollback, (
+        "the rollback path does not refuse when the two tags already name one "
+        "image; it would recreate and report a rollback it did not perform"
+    )
