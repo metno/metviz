@@ -412,3 +412,66 @@ def test_both_spellings_are_vendored():
         assert path.is_file(), f"{path.name} is not vendored"
     digests = {hashlib.sha256(p.read_bytes()).hexdigest() for p in (base, extensioned)}
     assert len(digests) == 1, "the two spellings must be the same bundle"
+
+
+# --- Panel's js_files/css_files must be absolute (Beside the queue) ----------
+
+
+def test_asset_url_is_absolute_when_configured(bridge, monkeypatch):
+    panel_assets, _ = bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    assert panel_assets.asset_url("drag_splitter.js") == f"{ASSET_BASE}/drag_splitter.js"
+    # A leading slash in the caller's name must not produce a double slash.
+    assert panel_assets.asset_url("/drag_splitter.js") == f"{ASSET_BASE}/drag_splitter.js"
+
+
+def test_asset_url_falls_back_rather_than_raising(bridge, monkeypatch):
+    """Dev serves the apps from the root, where the root-relative path is right."""
+    panel_assets, _ = bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base="")
+    assert panel_assets.asset_url("drag_splitter.js") == "/assets/drag_splitter.js"
+
+
+def test_no_app_ships_a_root_relative_asset_url():
+    """`js_files`/`css_files` reach the browser verbatim, so they must be absolute.
+
+    Two independent bugs in one literal, which is why this is pinned rather than
+    just fixed: behind the proxy the apps live under `/panel`, so
+    `/assets/x.js` 404s (the drag splitter never loaded in production); and the
+    apps are *embedded*, so a root-relative URL resolves against the embedding
+    site and asks `cvl.eo.esa.int` for our asset.
+
+    `tests/test_external_origins.py` cannot catch this class: it scans for
+    *absolute* URLs naming a foreign host, and the whole problem here is a URL
+    with no host at all. The two tests are complementary in the same way the
+    origin test and the CSP report stream are.
+
+    `metviz/assets/custom_index.html` is deliberately out of scope, and for a
+    narrower reason than "a script rewrites it". That template derives its
+    prefix by stripping trailing slashes from `window.location.pathname`, so the
+    rewrite is only correct one level deep: it is Panel's `--index` page and
+    is served *only* at `/panel/`, where the pathname strips to `/panel` and the
+    logo resolves to `/panel/assets/ADC_logo.png` (200). Served at an app route
+    it would yield `/panel/TSP/assets/ADC_logo.png`, which 404s. Measured, along
+    with `APP_PREFIX` appearing 5 times in `GET /panel/` and 0 times in
+    `GET /panel/TSP`.
+
+    So that literal is safe because of where it is served, not because runtime
+    rewrites make literals safe in general - and a `curl` of the literal 404s
+    for both the safe and the broken case, which is why this test looks at the
+    call sites Panel emits verbatim rather than at the strings themselves.
+    """
+    import re
+
+    pattern = re.compile(r"(?:js_files|css_files)\s*=\s*\{(.*?)\}", re.S)
+    checked = 0
+    for app in ("TSP", "trj", "catalog", "OGC_client"):
+        source = (REPO / "metviz" / app / "main.py").read_text()
+        for block in pattern.findall(source):
+            checked += 1
+            for literal in re.findall(r'["\'](/[^"\']*)["\']', block):
+                raise AssertionError(
+                    f"{app}/main.py passes the root-relative {literal!r} to Panel; "
+                    "use common.panel_assets.asset_url() so it is absolute"
+                )
+    assert checked, "expected at least one js_files/css_files block to check"
