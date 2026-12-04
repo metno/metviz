@@ -112,7 +112,7 @@ panel-material-ui==0.12.0
 parso==0.8.7
 partd==1.4.2
 pexpect==4.9.0
-pillow==12.2.0
+pillow==13.0.0
 platformdirs==4.10.0
 prompt_toolkit==3.0.52
 psutil==7.2.2
