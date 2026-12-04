@@ -78,7 +78,7 @@ from common.csw import (
 from common.data import load_data
 from common.html import esc, safe_url
 from common.layer_manager import LayerManager
-from common.panel_assets import localise_ipywidget_assets
+from common.panel_assets import localise_ipywidget_assets, set_app_icons
 from common.plot_panel import DatasetPlotPanel
 from common.trajectory import nearest_index_for_time, track_bounds, track_points
 from common.wms import WmsLoader
@@ -100,6 +100,9 @@ pn.extension("ipywidgets", "tabulator", sizing_mode="stretch_width")
 
 # Serve the ipywidgets bridge's assets ourselves rather than from cdnjs.
 localise_ipywidget_assets()
+
+# Tab icon: Panel's own fallback is a relative favicon.ico that nothing serves.
+set_app_icons()
 hv.extension("bokeh")
 pn.param.ParamMethod.loading_indicator = True
 
