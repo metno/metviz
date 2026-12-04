@@ -118,11 +118,42 @@ services:
       # policy cannot hold without it today. Fixing that means nonces from
       # Bokeh, which is upstream work.
       #
-      # 'unsafe-eval' is deliberately ABSENT even though Bokeh may want it.
-      # That is what the report-only soak is for: if it is needed, the
-      # reports will say so, and WP-7 adds it knowingly instead of us
-      # guessing now.
-      - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicyReportOnly=default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://wms.gebco.net; connect-src 'self' wss://${PUBLIC_HOST}; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri /csp-report; report-to csp-endpoint"
+      # 'unsafe-eval' and blob: are IN script-src because the soak measured
+      # them -- which is what the soak was for. This directive read
+      # "'self' 'unsafe-inline'" until 2026-12-04, and the test on it
+      # asserted eval's ABSENCE, so that adding it had to be a deliberate
+      # act with evidence behind it.
+      #
+      # The evidence comes from two instruments, and only one names a file.
+      # The report sink logs that eval happens ("script-src would block
+      # eval on .../panel/TRJ") but never which script did it. Firefox's
+      # console does attribute, and splits the 17 blocks four ways:
+      # ipywidgets_bokeh.js 5, jupyter-leaflet index.js 5,
+      # bokeh-gl.min.js 4, panel.min.js 3. That split is the load-bearing
+      # part -- two of the four are Panel and Bokeh CORE, so eval is not
+      # the widget bridge alone and enforcing without it would blank every
+      # page, not just the maps.
+      # blob: has at least two sources, and one of them is OURS: the embed
+      # script ncapp returns (bokeh's server_document) fetches autoload.js
+      # as a Blob, calls URL.createObjectURL on it and appends that as a
+      # <script> -- read off the body of GET /TSP. es-module-shims.min.js,
+      # Panel's ESM shim, does the same for its module shims (new Blob x2,
+      # URL.createObjectURL x2 in the served file). Which of the two the
+      # reported script-src-elem blocks came from is NOT established here;
+      # what is established is that both do it, so removing blob: later on
+      # the theory that it belonged to the widget bridge would be wrong.
+      # The worker-src blob: below is a different directive and covers
+      # neither.
+      #
+      # So script-src now constrains almost nothing: with 'unsafe-inline'
+      # and 'unsafe-eval' both present, an injected string runs. Said
+      # plainly here rather than shipping a directive that reads strict and
+      # is not. What still carries weight is the rest of the policy --
+      # default-src/img-src/connect-src bound the origins a page may reach
+      # (D-002), object-src 'none' and base-uri/form-action 'self' close the
+      # object and form-hijack paths. Making script-src itself worth
+      # something needs nonces from Bokeh, same upstream work as above.
+      - "traefik.http.middlewares.secure-headers.headers.contentSecurityPolicyReportOnly=default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://wms.gebco.net; connect-src 'self' wss://${PUBLIC_HOST}; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri /csp-report; report-to csp-endpoint"
       # Names the endpoint that "report-to csp-endpoint" above points at.
       # report-uri is the deprecated-but-universally-supported path and
       # report-to the current one, so both ship: between them they cover
