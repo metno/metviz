@@ -149,6 +149,10 @@ def real_bridge():
     descriptor = IPyWidget.__dict__["cdn"]
     missing = object()
     saved_default = descriptor.property._default
+    # The fix wraps `__init__`, so a test that applies it must put the original
+    # back or every later test in the session gets our cdn injected.
+    saved_init = IPyWidget.__init__
+    saved_sentinel = getattr(IPyWidget, "_metviz_cdn_injected", missing)
     # `__javascript__` is not defined on the class until something sets it, and
     # `__css__` only exists once `panel.io.ipywidget` has been imported, so
     # restore "absent" as absent rather than as None.
@@ -157,6 +161,12 @@ def real_bridge():
         yield IPyWidget
     finally:
         descriptor.property._default = saved_default
+        IPyWidget.__init__ = saved_init
+        if saved_sentinel is missing:
+            if "_metviz_cdn_injected" in IPyWidget.__dict__:
+                delattr(IPyWidget, "_metviz_cdn_injected")
+        else:
+            IPyWidget._metviz_cdn_injected = saved_sentinel
         for name, value in saved_lists.items():
             if value is missing:
                 if name in IPyWidget.__dict__:
@@ -171,35 +181,115 @@ def _instance(IPyWidget):
     `widget=None` is not an option: the constructor calls `get_view_spec()` on
     it. A plain Button needs no ipyleaflet and no network.
 
+    Passes no `cdn=`, deliberately: that is the shape Panel constructs these
+    in, so a fix that only works when the caller cooperates fails here.
+
     If this line raises `TypeError: 'str' object is not callable`, something
     assigned to the property's `_raw_default`, which is a METHOD and not a
-    value. That arrives as a test *error* rather than a failure, and the
-    traceback points into Bokeh rather than at the cause, so: the fix belongs in
-    `panel_assets._repoint_widget_cdn`, which must set `_default` and nothing
-    else.
+    value. That arrives as a test *error* rather than a failure and the
+    traceback points into Bokeh rather than at the cause.
     """
     import ipywidgets
 
     return IPyWidget(widget=ipywidgets.Button(description="x"))
 
 
-def test_the_widget_cdn_is_repointed_on_a_real_model_instance(real_bridge, monkeypatch):
-    """The whole point of F18: no page may fetch widget JS from unpkg.com."""
+def _doc_json(model) -> str:
+    """What the browser is actually sent, as text to search.
+
+    Everything about F18 turns on this and not on what Python reads back, so
+    the tests that matter go through a real `Document`.
+    """
+    from bokeh.document import Document
+
+    doc = Document()
+    doc.add_root(model)
+    return repr(doc.to_json())
+
+
+def test_the_cdn_actually_reaches_the_browser(real_bridge, monkeypatch):
+    """The whole point of F18, asserted where it is decided: the document.
+
+    This is the test the first version of this work did not have. It had one
+    that *looked* like this and used
+    `properties_with_values(include_defaults=True)`, commented "literally what
+    gets serialised to the browser". That is the one keyword that makes the
+    assertion vacuous: Bokeh serialises with `include_defaults=False`, so a
+    property equal to its default is dropped. The old fix patched the class
+    *default*, every Python-side assertion passed, and production fetched
+    widget JS from unpkg.com for a full deploy anyway.
+    """
     from common import panel_assets
 
     IPyWidget = real_bridge
-    # Unpatched, the default really is the public CDN - so this test is known to
-    # discriminate, rather than passing because the assertion is weak.
-    assert _instance(IPyWidget).cdn == "https://unpkg.com"
+    # Known to discriminate, and the mechanism in one line: unpatched, the
+    # document carries NEITHER value. `cdn` equals its default, so Bokeh omits
+    # it, and the browser is left with the `https://unpkg.com` compiled into
+    # the bridge's own bundle. "No unpkg in the document" is therefore not
+    # evidence of anything - which is the other reason the old test passed.
+    unpatched = _instance(IPyWidget)
+    assert "cdn" not in unpatched.properties_with_values(include_defaults=False)
+    before = _doc_json(unpatched)
+    assert "unpkg.com" not in before and ASSET_BASE not in before
 
     _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
     assert panel_assets.localise_ipywidget_assets() is True
 
-    model = _instance(IPyWidget)
-    assert "unpkg.com" not in model.cdn
-    assert model.cdn == f"{ASSET_BASE}/vendor/npm"
-    # Literally what gets serialised to the browser.
-    assert model.properties_with_values(include_defaults=True)["cdn"] == model.cdn
+    after = _doc_json(_instance(IPyWidget))
+    assert f"{ASSET_BASE}/vendor/npm" in after, "our base is not in the document; the browser is never told"
+    assert "unpkg.com" not in after
+
+
+def test_the_cdn_is_in_the_properties_bokeh_transmits(real_bridge, monkeypatch):
+    """`include_defaults=False` is the set Bokeh sends. The other one lies."""
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    panel_assets.localise_ipywidget_assets()
+
+    sent = _instance(IPyWidget).properties_with_values(include_defaults=False)
+    assert sent.get("cdn") == f"{ASSET_BASE}/vendor/npm"
+
+
+def test_panel_gets_the_cdn_without_passing_it(real_bridge, monkeypatch):
+    """Panel builds these models and passes only its own params.
+
+    So the value has to arrive without any caller of ours asking for it, which
+    is why `__init__` is wrapped rather than the construction site changed.
+    `_instance` deliberately passes no `cdn=`, the same as Panel.
+    """
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    panel_assets.localise_ipywidget_assets()
+    assert _instance(IPyWidget).cdn == f"{ASSET_BASE}/vendor/npm"
+
+
+def test_an_explicit_cdn_from_a_caller_still_wins(real_bridge, monkeypatch):
+    """`setdefault`, not an override: a caller that passes `cdn=` keeps it."""
+    import ipywidgets
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    panel_assets.localise_ipywidget_assets()
+    model = IPyWidget(widget=ipywidgets.Button(description="x"), cdn="https://example.invalid")
+    assert model.cdn == "https://example.invalid"
+
+
+def test_repointing_twice_does_not_nest_the_wrapper(real_bridge, monkeypatch):
+    """Every app calls `localise_ipywidget_assets()`; wrappers must not stack."""
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    panel_assets.localise_ipywidget_assets()
+    first = IPyWidget.__init__
+    panel_assets.localise_ipywidget_assets()
+    assert IPyWidget.__init__ is first
+    assert _instance(IPyWidget).cdn == f"{ASSET_BASE}/vendor/npm"
 
 
 def test_the_obvious_patch_is_a_no_op(real_bridge):
@@ -216,19 +306,58 @@ def test_the_obvious_patch_is_a_no_op(real_bridge):
     assert callable(IPyWidget.__dict__["cdn"].property._raw_default)
 
 
-def test_class_default_is_the_non_circular_read(real_bridge, monkeypatch):
-    """Bokeh reaches a class default through `class_default()`, not `_default`.
+def test_the_class_default_must_stay_the_public_cdn(real_bridge, monkeypatch):
+    """Reads backwards, and is the most important test in this file.
 
-    Asserting on `_default` would only prove our own assignment happened. This
-    goes the way Bokeh goes, so it still fails if a future Bokeh moves the
-    storage.
+    Bokeh transmits a property only when its value differs from its default.
+    So if someone "tidies up" by *also* repointing the class default to our
+    base, the injected value becomes equal to it, Bokeh drops it from the
+    document, and the browser silently goes back to the bridge's compiled-in
+    `https://unpkg.com`. The fix reverts with no test failing anywhere else and
+    no symptom this side of a browser.
+
+    Measured, each in a clean interpreter, on `doc.to_json()`:
+
+    - `property._default = url` alone ............ our base absent
+    - `cdn=url` at construction .................. our base present
+    - `w.cdn = url` after construction ........... our base present
+    - BOTH `_default` and `cdn=url` .............. our base **absent**
+
+    Hence: leaving the default pointing at unpkg.com is load-bearing. It is
+    what makes our value a non-default that Bokeh has to send.
     """
     from common import panel_assets
 
     IPyWidget = real_bridge
     _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
     panel_assets.localise_ipywidget_assets()
-    assert IPyWidget.lookup("cdn").class_default(IPyWidget) == f"{ASSET_BASE}/vendor/npm"
+
+    assert IPyWidget.lookup("cdn").class_default(IPyWidget) == "https://unpkg.com", (
+        "the class default was repointed; that stops Bokeh sending our value"
+    )
+    # And the consequence that makes it matter.
+    assert f"{ASSET_BASE}/vendor/npm" in _doc_json(_instance(IPyWidget))
+
+
+def test_patching_the_default_too_would_break_serialisation(real_bridge, monkeypatch):
+    """Proves the claim above rather than asserting it, so it cannot rot.
+
+    If a future Bokeh starts transmitting defaults, this fails and the comment
+    in `_repoint_widget_cdn` needs rewriting - which is the point.
+    """
+    from common import panel_assets
+
+    IPyWidget = real_bridge
+    _configure(monkeypatch, panel_assets, cdn_root="", asset_base=ASSET_BASE)
+    panel_assets.localise_ipywidget_assets()
+    url = f"{ASSET_BASE}/vendor/npm"
+    assert url in _doc_json(_instance(IPyWidget))
+
+    # Now make the mistake deliberately.
+    IPyWidget.__dict__["cdn"].property._default = url
+    assert url not in _doc_json(_instance(IPyWidget)), (
+        "equal to the default and still transmitted; revisit _repoint_widget_cdn"
+    )
 
 
 def _bridge_module_url(cdn: str, module: str, version: str) -> str:
@@ -355,7 +484,15 @@ def test_our_static_handler_actually_answers_that_url():
         client = AsyncHTTPClient()
         try:
             out = {}
-            for label, path in (("fetch", request_path), ("requirejs", request_path + ".js")):
+            resolved = request_path.replace("@^0.20", "@0.20.0")
+            for label, path in (
+                ("fetch", request_path),
+                ("requirejs", request_path + ".js"),
+                # The spelling production's access log actually recorded, and
+                # which 404'd against our own host.
+                ("resolved-fetch", resolved),
+                ("resolved-requirejs", resolved + ".js"),
+            ):
                 try:
                     response = await client.fetch(f"http://127.0.0.1:{port}{path}")
                     out[label] = (response.code, len(response.body))
@@ -371,13 +508,42 @@ def test_our_static_handler_actually_answers_that_url():
     # earlier version of this test asserted the .js spelling must 404, which
     # encoded a wrong reading of the loader and would have shipped maps that
     # silently stopped drawing. Only the console caught it.
-    for label in ("fetch", "requirejs"):
+    for label in ("fetch", "requirejs", "resolved-fetch", "resolved-requirejs"):
         code, size = result[label]
         assert code == 200, f"our own server does not serve the {label} spelling ({code})"
         assert size > 100_000, f"{label} spelling served {size} bytes; that is not the bundle"
 
 
-def test_both_spellings_are_vendored():
+def test_both_version_spellings_are_vendored():
+    """The resolved version must be served as well as the declared range.
+
+    Production's access log caught the browser asking our host for
+    `jupyter-leaflet@0.20.0/dist/index.js` while only `@^0.20` was vendored, so
+    it 404'd. The declared range is what Python sends (`_view_module_version`
+    is `"^0.20"`; the string `0.20.0` appears nowhere in the document), so the
+    resolved version is produced browser-side and we cannot predict which one
+    is requested. Serve both, for the same reason both file spellings are
+    served: predicting it is what went wrong.
+
+    `vendor/npm/README.md` once argued the `@0.20.0` URL was unpkg resolving the
+    range and not a request we must answer. The claim about the loader was
+    right - it configures `paths` once per module name - but the conclusion was
+    wrong, because configuring once says nothing about *which* version string
+    wins that one call.
+    """
+    import hashlib
+
+    root = REPO / "metviz" / "assets" / "vendor" / "npm"
+    digests = set()
+    for spelling in ("jupyter-leaflet@^0.20", "jupyter-leaflet@0.20.0"):
+        for leaf in ("index", "index.js"):
+            path = root / spelling / "dist" / leaf
+            assert path.is_file(), f"{spelling}/dist/{leaf} is not vendored"
+            digests.add(hashlib.sha256(path.read_bytes()).hexdigest())
+    assert len(digests) == 1, "every vendored spelling must be the same bundle"
+
+
+def test_both_file_spellings_are_vendored():
     """`index` and `index.js` must both exist, with identical bytes.
 
     Which one the browser asks for depends on the installed `ipywidgets_bokeh`,

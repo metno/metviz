@@ -38,14 +38,30 @@ while 1.8.0 asks for `index`, and `docker/requirements.txt` does not pin the
 package (finding F8) — an image rebuild can move production from one to the
 other with no change of ours. Serving both costs one duplicated file and is the
 only version-proof answer;
-`tests/test_panel_assets.py::test_both_spellings_are_vendored` keeps it true, so
+`tests/test_panel_assets.py::test_both_file_spellings_are_vendored` keeps it true, so
 **do not "tidy" either file away.**
 
-The directory name carries `@^0.20` either way: the version string goes into the
-path verbatim, so only that spelling is ever configured. The `@0.20.0` URL in
-the audit's console trace is `unpkg`'s redirect of the range to the resolved
-version, not a second request we must answer — the loader guards its `paths`
-config with a `Set` keyed on the module name, so it configures exactly once.
+**Both version spellings are vendored too, and the paragraph that used to sit
+here was wrong about that.** It said the `@0.20.0` URL in the audit's console
+trace was `unpkg` resolving the range, "not a second request we must answer —
+the loader guards its `paths` config with a `Set` keyed on the module name, so
+it configures exactly once." The claim about the loader is correct; the
+conclusion drawn from it was not. Configuring once says nothing about *which*
+version string wins that one call, and that was the only thing that mattered.
+Production's own access log settled it: the browser asked **our host** for
+`jupyter-leaflet@0.20.0/dist/index.js`, which 404'd because only `@^0.20` was
+vendored.
+
+Python sends the declared range — `ipyleaflet` sets both
+`_view_module_version` and `_model_module_version` to `"^0.20"`, and the string
+`0.20.0` appears nowhere in the serialised document — so the resolved version
+is produced browser-side and cannot be predicted from here. Hence `@^0.20` and
+`@0.20.0`, each with both file spellings: four paths, one bundle. git stores
+identical content once, so the four cost a single blob in the repository.
+
+That paragraph was also cited as the reason a production deploy was safe. A
+claim about what the browser requests needs a browser, or at minimum a server
+log — not a reading of the loader's source.
 
 **This is the mistake this file exists to prevent.** The first version of this
 work read 1.8.0 in a local venv while production ran 1.7.0, concluded the
@@ -66,9 +82,10 @@ commit time, to the version below.
 | File | Package | Version | Licence | sha256 |
 | --- | --- | --- | --- | --- |
 | `jupyter-leaflet@^0.20/dist/index` | `jupyter-leaflet` | 0.20.0 | MIT | `37814bb4d510842adb403bc7362e76737f6ec2d8835d1d6a63a0398d41eaf38b` |
-| `jupyter-leaflet@^0.20/dist/index.js` | `jupyter-leaflet` | 0.20.0 | MIT | the same bundle, byte-identical — see `test_both_spellings_are_vendored` |
+| `jupyter-leaflet@^0.20/dist/index.js` | `jupyter-leaflet` | 0.20.0 | MIT | the same bundle, byte-identical — see `test_both_file_spellings_are_vendored` |
 | `jupyter-leaflet@^0.20/dist/1f2cc17911c8d4a3fa01.png` | `jupyter-leaflet` | 0.20.0 | MIT | `d6926e36feb2224311ab88e08dd7c0eebdbe34a64b45ee09a8bc38ecab0cd5ee` |
 | `jupyter-leaflet@^0.20/dist/e52214306ad12a5c837e.png` | `jupyter-leaflet` | 0.20.0 | MIT | `e41bc4be3d9cc8fcda26990db42fde1990230d352bc5f6f614fe89e163fb4edb` |
+| `jupyter-leaflet@0.20.0/dist/*` | `jupyter-leaflet` | 0.20.0 | MIT | the same four files, byte-identical — see `test_both_version_spellings_are_vendored` |
 
 0.20.0 is the version of the installed `ipyleaflet` (`requirements-test.txt`
 pins `ipyleaflet==0.20.0`), so the JavaScript and the Python agree.
