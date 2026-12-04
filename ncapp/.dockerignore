@@ -6,7 +6,14 @@
 # the bind-mounted app directory, so once `app/` is part of the context it
 # would otherwise be baked into the image -- a stale beat schedule shipped as
 # if it were code. See the root .dockerignore for the rest of the reasoning.
-app/celerybeat-schedule.db
+#
+# GLOB, not the `.db` spelling .gitignore uses. Running the worker with
+# --beat on 2026-12-04 produced `celerybeat-schedule`, `-shm` and `-wal`, with
+# no `.db` on any of them -- so `.gitignore`'s `ncapp/app/celerybeat-schedule.db`
+# matches nothing the worker writes, and three untracked files appeared in the
+# checkout. That gitignore line is wrong in the same way and is left alone
+# here only because it is outside this session's stated paths.
+app/celerybeat-schedule*
 app/**/__pycache__
 
 .env

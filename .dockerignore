@@ -51,7 +51,10 @@ Thumbs.db
 logs
 scratch
 seaice
-ncapp/app/celerybeat-schedule.db
+# A glob, not the `.db` spelling .gitignore uses: the worker with --beat
+# writes `celerybeat-schedule`, `-shm` and `-wal`, none of them ending .db.
+# (.dockerignore has no trailing comments, so this one is on its own line.)
+ncapp/app/celerybeat-schedule*
 
 # Docs and notebooks: not needed at runtime by either image.
 doc
