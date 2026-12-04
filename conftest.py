@@ -21,9 +21,17 @@ adding ``metviz`` (for ``import common...`` and ``import plotting``) and
 ``ncapp/app`` (for ``import utility``) to ``sys.path``.
 """
 
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent
 for path in (ROOT / "metviz", ROOT / "metviz" / "TSP", ROOT / "ncapp" / "app"):
     sys.path.insert(0, str(path))
+
+# In the containers metviz/assets is bind-mounted at /assets, which is where
+# branding.py reads brand logos and main.py reads the site icons. Point at the
+# real directory so those reads are exercised rather than skipped -- same
+# mirroring of runtime as the sys.path block above. setdefault, so a caller
+# that wants a different tree still wins.
+os.environ.setdefault("METVIZ_ASSETS_DIR", str(ROOT / "metviz" / "assets"))

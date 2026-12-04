@@ -221,3 +221,57 @@ def localise_ipywidget_assets() -> bool:
         logger.warning("could not localise ipywidget assets (%s); using the public CDN", exc)
 
     return changed
+
+
+def app_url(path: str) -> str:
+    """Absolute URL for another Panel app, e.g. ``app_url("Catalog")``.
+
+    Derived from the same ``METVIZ_ASSET_BASE`` as :func:`asset_url` by
+    dropping its trailing ``/assets``, so there is one source of truth for
+    "where does the browser reach us". A link between apps has both hazards
+    that function's docstring describes -- it misses the ``/panel`` prefix,
+    and because the apps are EMBEDDED a root-relative href resolves against
+    the embedding site, asking ``cvl.eo.esa.int`` for our catalogue.
+    """
+    leaf = path.lstrip("/")
+    if _ASSET_BASE and "://" in _ASSET_BASE:
+        base = _ASSET_BASE.rstrip("/").removesuffix("/assets")
+        return f"{base}/{leaf}"
+    logger.warning("METVIZ_ASSET_BASE not usable; %s stays root-relative", leaf)
+    return f"/{leaf}"
+
+
+def set_app_icons(doc=None) -> bool:
+    """Give this app's page the ADC favicon. Returns True if it was set.
+
+    Panel builds the page from ``panel/_templates/base.html``, which falls
+    back to a RELATIVE ``./favicon.ico`` when ``app_favicon`` is absent from
+    the document's template variables (``panel/io/server.py``). Under the
+    ``/panel`` prefix that resolves to ``/panel/favicon.ico``, which nothing
+    serves -- so every app page 404s for its own icon and the tab stays
+    blank. Setting the variable suppresses that fallback.
+
+    ``apple_icon`` is set for a second reason. That template emits
+    ``<link rel="apple-touch-icon" href="{{apple_icon}}">`` inside an
+    ``{% if apple_icon is not defined %}`` block -- an inverted condition, so
+    an UNSET value ships an empty href, and an empty href resolves to the
+    page itself: iOS downloads the HTML and tries to read it as an image.
+    Defining it suppresses both apple-touch links today, and if upstream ever
+    fixes the condition our own icon is already the value it will emit. Until
+    then iOS falls back to ``/apple-touch-icon.png`` at the origin, which
+    ncapp serves.
+
+    Never raises: a missing icon must not stop the app serving.
+    """
+    try:
+        import panel as pn
+
+        target = doc if doc is not None else pn.state.curdoc
+        if target is None:  # imported outside a session (tests, tooling)
+            return False
+        target.template_variables["app_favicon"] = asset_url("favicon.ico")
+        target.template_variables["apple_icon"] = asset_url("apple-touch-icon.png")
+        return True
+    except Exception as exc:  # noqa: BLE001 - never break serving over an icon
+        logger.warning("could not set the app icons (%s)", exc)
+        return False

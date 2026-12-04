@@ -38,7 +38,7 @@ import csp_report
 import download_api
 import uvicorn
 from bokeh.embed import server_document
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import AnyHttpUrl
@@ -143,6 +143,58 @@ app.include_router(download_api.router)
 # unauthenticated by necessity (the reporter is a browser, on sixteen other
 # sites), so the route is capped and never raises. See csp_report.py.
 app.include_router(csp_report.router)
+
+
+# --------------------------------------------------------------------------
+# Site icons
+# --------------------------------------------------------------------------
+# Served from the ROOT because that is where a browser looks when a page
+# declares no <link rel="icon">, and two of ours cannot declare one: the embed
+# endpoints return a bare <script> with no <head> at all, and iOS asks for
+# /apple-touch-icon.png directly because Panel's template cannot emit a custom
+# one (see common/panel_assets.set_app_icons).
+#
+# Read once at import, like the brand logos in branding.py and for the same
+# reason: these are wanted exactly when something else is broken, so they must
+# not depend on a disk read succeeding at request time.
+_ICON_TYPES = {"favicon.ico": "image/x-icon", "apple-touch-icon.png": "image/png"}
+
+
+def _load_icons() -> dict[str, bytes]:
+    """Read the site icons from the assets dir. A missing one is skipped."""
+    loaded: dict[str, bytes] = {}
+    for name in _ICON_TYPES:
+        try:
+            loaded[name] = (branding.ASSETS_DIR / name).read_bytes()
+        except OSError as exc:
+            logger.warning("site icon %s unavailable (%s); it will 404", name, exc)
+    return loaded
+
+
+_ICONS = _load_icons()
+
+
+def _icon_response(name: str):
+    if name not in _ICONS:
+        raise HTTPException(status_code=404, detail="Not found")
+    return Response(
+        content=_ICONS[name],
+        media_type=_ICON_TYPES[name],
+        # A day: long enough that the tab icon is not refetched on every page
+        # of a session, short enough that replacing the logo takes effect
+        # without anyone having to think about cache busting.
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    return _icon_response("favicon.ico")
+
+
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+async def apple_touch_icon():
+    return _icon_response("apple-touch-icon.png")
 
 
 def _embed_response(panel_url: str, url: str, render: bool, request: Request):
