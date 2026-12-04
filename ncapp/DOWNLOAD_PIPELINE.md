@@ -158,9 +158,20 @@ sweeper deletion, and `POST /process_data` (Celery/Redis mocked). All green.
   -status check (the worker already records `{download_token, filename, status}`
   in Redis by task id) or a small poll on the landing page.
 - **Secrets**: replace `change-me-in-production` in `docker-compose.yml`.
-- **`ncapp/Dockerfile`** is `FROM epinux/ncprocess` and does not COPY the app
-  (it is volume-mounted in compose). Confirm that base image still exists / has
-  the heavy deps (xarray, netcdf4); otherwise switch to a `python:3.13` base and
-  rely on `ncapp/requirements.txt`.
+- ~~**`ncapp/Dockerfile`** is `FROM epinux/ncprocess`~~ **Done 2026-12-04.**
+  That base image no longer existed anywhere, so ncapp and worker could not be
+  rebuilt at all. It is now `python:3.13-slim` pinned by digest, with
+  `ncapp/requirements.txt` carrying the full dependency closure read out of the
+  running container before it changed — 59 pins, where the file used to hold 12
+  bare names. It still does not COPY the app; that is the next step.
+  **Two things to know before editing that file.** `bokeh` and `setuptools` are
+  in it as hard requirements that nothing obvious points at: `main.py` imports
+  `bokeh.embed.server_document`, and `redis==3.5.3` needs setuptools' bundled
+  `distutils` shim on Python ≥3.12. And `bottleneck`, `numbagg`, `flox` and
+  `dask` are in it **because xarray dispatches reductions to whichever of them
+  is importable** — removing them as unused changed 248 of 450 float32 cells in
+  a resampled CSV. With all of it pinned, every export path (raw, sliced, four
+  resample frequencies, NetCDF/CSV/Parquet) is byte-identical to what the old
+  image produced.
 - **CORS / auth**: the API is open (matches the embedding design). Add auth if
   downloads must be restricted.
