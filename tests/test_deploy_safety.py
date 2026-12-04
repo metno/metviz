@@ -31,6 +31,16 @@ property asserted here is now the strong one — **no application file reaches a
 production container except through the image** — and the old outage is
 impossible rather than merely avoided.
 
+**And the image is now named by content, not by tag.** Production builds
+nothing: it pulls a digest from the project's registry, and that digest is
+written in the compose file, so the tree names the exact artifact that serves.
+That returns something the baked-in-code change had taken away — restoring a
+commit restores an image again — which is why the deploy script's failure path
+is one move rather than two. The tests below therefore ask of production what
+is *absent* (no `build:`, no floating tag, no push) as much as what is
+present, because each of those absences is the part a convenience would undo
+first.
+
 Both are kept. The template caching and the `--autoreload` discipline are
 still asserted below, because they are what makes that outage impossible
 *inside* the image too, and because a reintroduced mount plus a live reload is
@@ -225,10 +235,19 @@ def test_deploy_recreates_traefik_when_it_cannot_tell():
 PROD_SERVICES = ("traefik", "ncview", "ncapp", "worker", "redis")
 
 
-def _service_block(name: str) -> str:
+#: Where production's images come from. Written out once: the prefix is part
+#: of the project's path on the MET GitLab instance, so it is not free to
+#: change without the registry moving with it.
+REGISTRY = "registry.met.no/met/fou/fd/adc/container-metviz"
+
+#: The leaf image each service runs. ncapp and worker share one artifact.
+APP_IMAGES = {"ncview": "ncview", "ncapp": "ncapp", "worker": "ncapp"}
+
+
+def _service_block(name: str, compose_file: str = "docker-compose.prod.yml") -> str:
     """The lines of one service's block, by indentation. Same idea as
     deploy.sh's awk extractor, but for any service rather than traefik."""
-    compose = (REPO / "docker-compose.prod.yml").read_text()
+    compose = (REPO / compose_file).read_text()
     out, inside = [], False
     for line in compose.splitlines():
         if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
@@ -236,7 +255,7 @@ def _service_block(name: str) -> str:
             continue
         if inside:
             out.append(line)
-    assert out, f"no {name} service in docker-compose.prod.yml"
+    assert out, f"no {name} service in {compose_file}"
     return "\n".join(out)
 
 
@@ -396,11 +415,17 @@ def test_the_app_images_build_from_the_repo_root():
     And once the root is the context, the root .dockerignore is the only thing
     keeping .env — the single copy of DOWNLOAD_SIGNING_KEY and
     PROCESS_DATA_SECRET on this box — out of the build, and out of the network
-    once this is built on a CI runner.
+    once this is built on a CI runner. That is not hypothetical: a registry
+    credential was once left in the repository root, where the root context
+    would have carried it into both app images, because .dockerignore names
+    the four paths below and nothing else.
+
+    Asked of the DEV compose file, because production builds nothing any more
+    — it pulls a digest. The build is still defined in exactly one place per
+    image, which is what this is really about.
     """
-    compose = (REPO / "docker-compose.prod.yml").read_text()
     for service in ("ncview", "ncapp", "worker"):
-        block = _service_block(service)
+        block = _service_block(service, "docker-compose.yml")
         assert "context: ." in block, f"{service} does not build from the repo root"
 
     ignore = (REPO / ".dockerignore").read_text()
@@ -408,7 +433,6 @@ def test_the_app_images_build_from_the_repo_root():
         assert any(
             line.strip() == secret for line in ignore.splitlines()
         ), f"the root .dockerignore does not exclude {secret}"
-    del compose
 
 
 def test_the_pip_environment_is_a_separate_base_image():
@@ -484,32 +508,42 @@ def test_no_service_deploys_from_a_personal_account():
 
 
 def test_build_and_compose_agree_on_the_image_names():
-    """One source of truth for the image names.
+    """One source of truth for the image names, now split by audience.
 
-    docker/build.sh builds and tags them, the compose file resolves them and
-    deploy.sh moves `:production` between them. Three files naming the same
-    images is how a deploy ends up recreating a container onto an image nobody
-    built — so if they ever disagree, this is where it shows.
+    Production resolves a registry digest and builds nothing; the dev file
+    builds and runs `:local`; docker/build.sh is what names and tags what it
+    builds, and deploy.sh keeps the two generations under local names. Four
+    files naming the same images is how a deploy ends up recreating a
+    container onto an image nobody built — so if they ever disagree, this is
+    where it shows.
     """
     build = (REPO / "docker" / "build.sh").read_text()
     deploy = (REPO / "docker" / "deploy.sh").read_text()
-    compose = (REPO / "docker-compose.prod.yml").read_text()
+    dev = (REPO / "docker-compose.yml").read_text()
 
-    for repo in ("metviz/ncview", "metviz/ncapp"):
-        assert f"{repo}:production" in compose, f"{compose!r} does not run {repo}"
-        assert repo in deploy, f"deploy.sh does not know about {repo}"
     # build.sh composes the names from a namespace and a leaf, so assert the
     # pieces rather than the joined string.
     for leaf in ("base-viz", "base-api", "ncview", "ncapp"):
         assert f"{leaf}" in build, f"build.sh does not build {leaf}"
     assert 'NS="metviz"' in build
 
-    # And the base the compose file would build against is the pointer
-    # build.sh moves, not a tag nobody maintains.
+    # The dev file runs what build.sh last built, and takes its base from the
+    # pointer build.sh moves rather than from a tag nobody maintains.
     for service, var in (("ncview", "METVIZ_BASE_VIZ"), ("ncapp", "METVIZ_BASE_API")):
-        block = _service_block(service)
+        block = _service_block(service, "docker-compose.yml")
         assert var in block, f"{service} does not take its base from {var}"
         assert ":local}" in block, f"{service}'s base default is not the build.sh pointer"
+    for repo in ("metviz/ncview", "metviz/ncapp"):
+        assert f"{repo}:local" in dev, f"the dev compose file does not run {repo}:local"
+        # The local names are the generations deploy.sh keeps on the box.
+        assert repo in deploy, f"deploy.sh does not know about {repo}"
+
+    # And production names the registry, in both files that have to agree
+    # about where an image comes from.
+    assert REGISTRY in deploy or "registry.met.no" in deploy, (
+        "deploy.sh never mentions the registry, so its error messages cannot "
+        "tell an operator where the image was supposed to come from"
+    )
 
 
 def test_the_base_is_skipped_rather_than_rebuilt_when_unchanged():
@@ -528,33 +562,138 @@ def test_the_base_is_skipped_rather_than_rebuilt_when_unchanged():
     assert "already exists; the environment has not changed" in build
 
 
-def test_deploy_builds_and_rolls_back_to_the_previous_image():
-    """Once the code is in the image, a commit rollback is not a rollback.
+def test_production_pulls_and_builds_nothing():
+    """metviz-host holds a read-only registry credential, and that is a
+    property of the deploy rather than only of the token.
 
-    This is the sharpest edge of the whole change and the reason the plan
-    required it in the same PR that removed the bind mounts: `git reset --hard`
-    restores the Dockerfiles and leaves the broken container serving, while
-    reporting that it rolled back. The first failed deploy after this merge
-    would have had no way back.
+    The box builds nothing: `build:` would let compose resolve it on its own
+    and build an unlabelled image behind the deploy script's back, which is
+    exactly how an earlier deploy came to report success while sitting on
+    images nobody had verified. So production has no build stanza at all, and
+    the one place a build is defined is the dev file.
+    """
+    for service in ("ncview", "ncapp", "worker"):
+        block = _uncommented(_service_block(service))
+        assert "build:" not in block, (
+            f"{service} still has a build stanza in production, so compose can "
+            f"build an image this box has no credential to push and no script "
+            f"to label"
+        )
+        assert "context:" not in block and "dockerfile:" not in block, service
 
-    So deploy.sh must do both — the tree for the config, the image for the
-    code — and it must learn to build at all, because `git merge` alone now
-    changes nothing that runs.
+    code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
+    assert "docker/build.sh" not in code, "deploy.sh still builds; production pulls"
+    assert "docker pull" in code, "deploy.sh never pulls, so nothing brings the image here"
+
+
+def test_every_app_image_is_pinned_to_a_registry_digest():
+    """The digest is the one value that says what production is running.
+
+    A tag is a pointer anyone with push rights can move under a running
+    stack, so a tag plus a recreate is not evidence of anything —
+    `epinux/ncmet:latest` is how this stack once became unable to say what it
+    was. A digest is the content, so the compose file in git names the exact
+    artifact and a deploy is a change to that line.
+    """
+    for service, leaf in APP_IMAGES.items():
+        block = _uncommented(_service_block(service))
+        images = re.findall(r"^\s*image:\s*(\S+)\s*$", block, re.M)
+        assert len(images) == 1, f"{service} names {len(images)} images"
+        assert re.fullmatch(
+            rf"{re.escape(REGISTRY)}/{leaf}@sha256:[0-9a-f]{{64}}", images[0]
+        ), f"{service} is not pinned to a {leaf} digest in the project registry: {images[0]}"
+
+
+def test_ncapp_and_worker_run_the_very_same_digest():
+    """They are one artifact with two commands, and that is load-bearing.
+
+    Both carry `common`, whose dataprep module is the single source of truth
+    for how a dataset is opened and cleaned — which is what makes a download
+    reproduce what was plotted. Two different digests here would be two
+    different versions of that contract serving one request.
+    """
+    def pin(service: str) -> str:
+        found = re.findall(r"^\s*image:\s*(\S+)\s*$", _uncommented(_service_block(service)), re.M)
+        return found[0]
+
+    assert pin("ncapp") == pin("worker"), (
+        "ncapp and worker are pinned to different digests, so the API and the "
+        "export worker would run different copies of `common`"
+    )
+
+
+def test_no_production_image_floats():
+    """No `:latest`, anywhere a container's identity comes from.
+
+    This is D-004's naming half stated as a rule about every service and not
+    only about ours: traefik and redis are pinned to versions, the app images
+    to digests, and nothing in production resolves a name that upstream can
+    move.
+    """
+    compose = _uncommented((REPO / "docker-compose.prod.yml").read_text())
+    images = re.findall(r"^\s*image:\s*(\S+)\s*$", compose, re.M)
+    assert len(images) == len(PROD_SERVICES), (
+        f"expected one image per service, found {len(images)}: {images}"
+    )
+    for image in images:
+        assert not image.endswith(":latest"), f"{image} is a floating tag"
+        assert "@sha256:" in image or re.search(r":[\w.-]+$", image), (
+            f"{image} names no version at all, so it resolves to :latest"
+        )
+
+
+def test_the_pinned_commit_is_recorded_beside_the_digest():
+    """A digest cannot say which commit built it, so the file says it.
+
+    The image carries the commit as org.opencontainers.image.revision and
+    deploy.sh checks it on the running container; this is the human half —
+    whoever reads the compose file can see which source the artifact came
+    from without a registry round trip. Asserted as a shape rather than
+    resolved against git history, because the suite must pass in a shallow
+    clone that does not have the commit object.
+    """
+    for service in ("ncview", "ncapp", "worker"):
+        block = _service_block(service)
+        assert re.search(r"Built from commit [0-9a-f]{40}\b", block), (
+            f"{service}'s block does not say which commit its digest was built "
+            f"from, so the file names an artifact and not a source"
+        )
+
+
+def test_deploy_pulls_and_restores_the_previous_digest():
+    """Once the pins are in git, the two halves of a rollback become one.
+
+    When the deploy target was a moving local tag, `git reset --hard` was not
+    a rollback: it restored the Dockerfiles and left the broken container
+    serving while reporting that it had rolled back. The script had to
+    re-point tags by hand. A digest in the compose file puts the artifact's
+    identity back in the tree, so restoring the commit restores the image —
+    and the script's failure path is one move again.
+
+    What has to stay true: it resets the tree, the images it needs are
+    already here (nothing is ever pruned), and it will try to fetch one that
+    is not rather than recreate onto whatever happens to be lying around.
     """
     deploy = (REPO / "docker" / "deploy.sh").read_text()
     code = _uncommented(deploy)
 
-    assert "docker/build.sh" in code, "deploy.sh does not build"
     assert "git reset --hard" in code, "deploy.sh no longer restores the tree"
-    assert ":production-previous" in code, "deploy.sh has no previous image to restore"
-    # The rollback path must re-point :production, not only reset the tree.
     rollback = code[code.rindex("checks FAILED") :]
-    assert "docker tag" in rollback, (
-        "deploy.sh's rollback does not restore the previous image, so it would "
-        "report a rollback while leaving the failed image running"
+    assert "git reset --hard" in rollback, (
+        "deploy.sh's failure path does not restore the commit, so it would "
+        "leave the failed digest pinned and recreate straight back onto it"
+    )
+    assert "pinned_ref" in rollback and "docker pull" in rollback, (
+        "the failure path does not check that the previous digest is actually "
+        "on this box, so a rollback could recreate onto a missing image"
     )
     # And the guards that make it safe to run at all are still there.
     assert "--untracked-files=no" in code and "production deploys from main only" in code
+    # The credential here cannot push, so the script must never try.
+    assert "docker push" not in code, (
+        "deploy.sh pushes to a registry, which this box's read-only credential "
+        "cannot do — it would fail halfway through a deploy"
+    )
 
 
 def test_deploy_reads_the_running_traefik_and_not_only_the_commit():
@@ -1040,30 +1179,32 @@ def test_the_dangerous_dev_values_are_still_in_the_dev_file():
 def test_the_revision_check_cannot_be_skipped():
     """A verification step you can skip is a verification step you will skip.
 
-    This one was gated on ``$DO_BUILD``, and on 2026-12-04 the gate did not
-    open: deploy.sh printed success while all three containers sat on images
-    built by *compose* -- which resolves ``build:`` on its own and will move
-    ``:production`` onto an image it built without ever calling ``build.sh``,
-    so that image carries no ``GIT_REVISION`` and reports
-    ``revision=unknown``. ``:production-previous`` was never set and not one
-    ``revision ...`` line was printed.
+    This one was once gated on a build flag, and on 2026-12-04 the gate did
+    not open: deploy.sh printed success while all three containers sat on
+    images built by *compose* — which resolved ``build:`` on its own and moved
+    the deploy tag onto an image it had built without ever calling
+    ``build.sh``, so that image carried no revision label at all. Not one
+    ``revision ...`` line was printed, and nothing noticed.
 
-    The check therefore runs unconditionally, and because the observed failure
-    was a check that never ran rather than one that answered wrongly, the
-    script also counts what it checked and refuses to report success if that
-    count falls short.
+    The check therefore runs unconditionally — in particular it is not gated
+    on whether anything was pulled, because the case where nothing needed
+    pulling is exactly the case where a container can be left behind on a
+    stale image. And because the observed failure was a check that never ran
+    rather than one that answered wrongly, the script also counts what it
+    checked and refuses to report success if that count falls short.
     """
     code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
 
-    # The loop that verifies must not sit inside a `if [ "$DO_BUILD" = yes ]`.
+    # The loop that verifies must not sit inside a conditional on the flags.
     where = code.index("check_revision \"$svc\"")
     preceding = code[:where]
-    opened = preceding.rindex("if [ \"$DO_BUILD\" = yes ]") if "if [ \"$DO_BUILD\" = yes ]" in preceding else -1
-    if opened != -1:
-        assert preceding.count("\nfi", opened) > 0, (
-            "the revision check is still gated on $DO_BUILD, so a deploy that "
-            "does not take that branch reports success unverified"
-        )
+    for flag in ('if [ "$DO_PULL" = yes ]', 'if [ "$DO_PULL" = no ]'):
+        if flag in preceding:
+            opened = preceding.rindex(flag)
+            assert preceding.count("\nfi", opened) > 0, (
+                f"the revision check is gated on {flag}, so a deploy that does "
+                f"not take that branch reports success unverified"
+            )
 
     # And success is reachable only through a count of what was verified.
     assert "verified" in code and "expected" in code, (
@@ -1073,49 +1214,89 @@ def test_the_revision_check_cannot_be_skipped():
     assert '-ne "$expected"' in code, "nothing compares the verified count to the expected one"
 
 
-def test_the_revision_check_compares_the_image_and_not_only_the_label():
-    """The label and the image id answer different questions.
+def test_the_revision_check_asks_all_three_questions():
+    """Three questions, and no two of them imply each other.
 
-    ``org.opencontainers.image.revision`` says which commit an image was built
-    from. It does not say whether the running container is on the image that
-    ``:production`` names -- compose can leave a container alone, and a tag can
-    be moved by someone other than this script. Both are asserted, so neither
-    a stale container nor an unlabelled compose build can pass.
+    1. Is the container on the image the compose file pins? A recreate can
+       leave a container alone, and an image can be present under an old id.
+    2. Is that image the one the registry serves under this digest? The image
+       id is a local fact; the repo digest is what ties it to the artifact the
+       pipeline pushed, and it is the value written into the compose file.
+    3. Does the commit the image claims belong to this history? A digest
+       pinned by hand, or one built from a branch that never landed, is
+       otherwise indistinguishable from the right one — and since a commit
+       cannot contain the digest of an image built from itself, the strongest
+       true statement is "an ancestor of HEAD", not "equal to HEAD".
+
+    Dropping any one of the three leaves a way for the script to report
+    success over a stack nobody verified, which is how it failed before.
     """
     code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
     body = code[code.index("check_revision() {") : code.index("\n}", code.index("check_revision() {"))]
 
+    assert "{{.Image}}" in body and "{{.Id}}" in body, (
+        "check_revision does not compare the running container's image against "
+        "the pinned one, so a container compose left alone would pass"
+    )
+    assert "pinned_ref" in body, (
+        "check_revision does not read what the compose file pins, so it has "
+        "nothing to hold the running image to"
+    )
+    assert "RepoDigests" in body, (
+        "check_revision never checks the digest, so an image rebuilt locally "
+        "under the same id would pass as the registry's artifact"
+    )
     assert "image.revision" in body, "check_revision no longer reads the commit label"
-    assert "{{.Image}}" in body, (
-        "check_revision does not read the running container's image id, so a "
-        "container compose left alone would pass on its label alone"
-    )
-    assert "{{.Id}}" in body and ":production" in body, (
-        "check_revision does not resolve :production, so it has nothing to "
-        "compare the running image against"
+    assert "merge-base --is-ancestor" in body, (
+        "check_revision does not tie the image's commit to this history, so a "
+        "hand-edited pin would serve and report success"
     )
 
 
-def test_a_second_rollback_is_refused_rather_than_reported_as_done():
+def test_a_rollback_that_would_change_nothing_is_refused():
     """``--rollback`` is a one-shot lever, and the script has to say so.
 
-    It can only move ``:production`` onto ``:production-previous``; it cannot
-    advance the anchor, because once production is on the known-good image
-    there is nothing better to return to. Left unguarded, the second
-    ``--rollback`` re-tags an image to itself, recreates, passes all five smoke
-    checks and prints "rolled back and serving" having changed nothing at all
-    -- the worst possible answer during an incident. ncview was in exactly that
-    state after the 2026-12-04 rehearsal.
+    It goes back to the digests the compose file pinned before the current
+    ones, which is the previous deployed generation because the pins live in
+    git. When there is no earlier commit pinning a different set there is
+    nothing to go back to — and left unguarded the script would reset to
+    nothing, recreate onto the same images, pass all five smoke checks and
+    print "rolled back and serving" having changed nothing at all. That is the
+    worst possible answer during an incident, and it is what happened on
+    2026-12-04 under the previous mechanism, when both anchor tags ended up
+    naming one image.
     """
     code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
-    rollback = code[code.index('if [ "$MODE" = rollback ]') : code.index("$COMPOSE up -d --force-recreate")]
+    start = code.index('if [ "$MODE" = rollback ]')
+    rollback = code[start : code.index("\nfi", start)]
 
-    assert ":production-previous" in rollback and ":production" in rollback
-    assert "{{.Id}}" in rollback, (
-        "the rollback path never compares the two tags' image ids, so a "
-        "rollback that would change nothing still reports success"
+    assert "pinned_set" in rollback, (
+        "the rollback path does not read the pins out of git history, so it "
+        "has no way to name the previous generation"
     )
-    assert "fail " in rollback, (
-        "the rollback path does not refuse when the two tags already name one "
-        "image; it would recreate and report a rollback it did not perform"
+    assert "would change nothing" in rollback and "fail " in rollback, (
+        "the rollback path does not refuse when no earlier commit pins a "
+        "different image set; it would recreate and report a rollback it did "
+        "not perform"
+    )
+    assert "git reset --hard" in rollback, (
+        "the rollback path does not restore the commit that pins the previous "
+        "digests, so the compose file would still name the bad one"
+    )
+
+
+def test_a_rollback_says_the_checkout_is_now_behind_main():
+    """The one thing this rollback leaves untidy, said out loud.
+
+    Rolling back moves the checkout to an earlier commit, so the default
+    branch still carries the digest that failed. The next plain deploy
+    fast-forwards and rolls straight back onto it. Nothing can fix that from
+    the box — the revert belongs on the default branch — so the script's job
+    is to say so at the moment it happens, not to leave an operator to
+    discover it on the next deploy.
+    """
+    code = (REPO / "docker" / "deploy.sh").read_text()
+    assert "BEHIND origin/main" in code, (
+        "a successful rollback does not warn that the default branch still "
+        "pins the failed digest and the next deploy will re-apply it"
     )

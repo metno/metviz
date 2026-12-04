@@ -313,35 +313,34 @@ services:
     restart: unless-stopped
 
   ncview:
-    # THE IMAGE CARRIES THE CODE (D-003). `production` is the tag
-    # docker/deploy.sh moves to whatever it has just deployed, and
-    # `production-previous` is what it rolls back to. The immutable record of
-    # what this is sits on the same image as a <commit-sha> tag and as the
-    # org.opencontainers.image.revision label, which deploy.sh reads back off
-    # the running container after every recreate -- so unlike the name below,
-    # a running ncview can always say which commit it is.
+    # THIS DIGEST IS WHAT PRODUCTION IS (D-003, D-004).
     #
-    # a later change replaces this with a registry DIGEST , after which
-    # `production` goes back to being only a retention anchor.
+    # The image carries the code, the image comes from the MET registry, and
+    # this one line is the only value that says which artifact is serving. A
+    # deploy is a change to it; a rollback is restoring the previous one. That
+    # is a property worth more than it looks: because the artifact's identity
+    # is in git, the commit and the running image cannot disagree, and
+    # restoring a commit restores an image again.
     #
-    # NOT `epinux/ncmet:latest` any more: D-004's naming half. A personal
-    # account is not a deploy target, and a floating `:latest` is exactly how
-    # this stack ended up unable to say what it was running.
-    image: metviz/ncview:production
-    build:
-      # The REPO ROOT, because the app image COPYs metviz/* -- see
-      # docker/Dockerfile. The root .dockerignore is what keeps .env, .venv
-      # and .git out of that context.
-      #
-      # Build with `docker/build.sh`, not with `docker compose build`: only
-      # build.sh computes the `base-<hash>` tag that decides whether the
-      # multi-GB environment has to be rebuilt at all. This section exists so
-      # that a compose build still works on a machine that already has a
-      # base, and so CI can read the build off one file.
-      context: .
-      dockerfile: docker/Dockerfile
-      args:
-        BASE_IMAGE: ${METVIZ_BASE_VIZ:-metviz/base-viz:local}
+    # PINNED BY DIGEST, NEVER BY TAG. A tag can be moved underneath a running
+    # stack by anyone who can push, so a tag plus a recreate is not evidence
+    # of anything; `epinux/ncmet:latest` is exactly how this stack once ended
+    # up unable to say what it was running. `production` and
+    # `production-previous` still exist as LOCAL tags that docker/deploy.sh
+    # moves, but they are the names the two generations are kept under on the
+    # box so a rollback needs no network -- they are not deploy targets.
+    #
+    # There is no `build:` here. This box holds a read-only registry
+    # credential and builds nothing; `build:` lives in docker-compose.yml,
+    # where a fast edit loop belongs. The image is built from the Dockerfiles
+    # in this repository by the pipeline that watches it.
+    #
+    # Built from commit 0c49d13a13029b2c263b7eb369dea18406dd91e1.
+    # The image carries that as org.opencontainers.image.revision, and
+    # deploy.sh reads it back off the running container and requires it to be
+    # an ancestor of HEAD -- a commit cannot hold the digest of an image built
+    # from itself, so "ancestor" is the strongest true statement available.
+    image: registry.met.no/met/fou/fd/adc/container-metviz/ncview@sha256:c9c24a0860650caf6e666060255261f16899b92b5ed158e2bc9c76d565037b8d
     environment:
       PORT: '7000'
       LOG_LEVEL: 'info'
@@ -423,17 +422,12 @@ services:
     restart: unless-stopped
 
   ncapp:
-    # The image carries the code (D-003); see ncview above for what the tag
-    # means and what replaces it later. ncapp and worker run the SAME
-    # image with different commands, which is why both name this one.
-    image: metviz/ncapp:production
-    build:
-      # The repo root: the app image COPYs ncapp/app AND metviz/common, and
-      # `common` lives outside ncapp/. See ncapp/Dockerfile.
-      context: .
-      dockerfile: ncapp/Dockerfile
-      args:
-        BASE_IMAGE: ${METVIZ_BASE_API:-metviz/base-api:local}
+    # The image carries the code (D-003); see ncview above for what pinning a
+    # digest buys and why nothing is built here. ncapp and worker run the SAME
+    # image with different commands, which is why both name this one digest.
+    #
+    # Built from commit 0c49d13a13029b2c263b7eb369dea18406dd91e1.
+    image: registry.met.no/met/fou/fd/adc/container-metviz/ncapp@sha256:33db46b6883bb01c9576c7e5cbd2c290d0c2159fbdd1eb227300d0d8ef36fa78
     # Rootless Docker maps container-root to the unprivileged host user, which
     # owns the download-data named volume — so run as root to write/read it.
     user: "0:0"
@@ -554,13 +548,11 @@ services:
     # The same image as ncapp, with a different command -- so it is the same
     # artifact, carrying the same `common` package as the Panel apps. That is
     # what makes a download reproduce what was plotted, and it is
-    # why `common` is COPYed into both app images.
-    image: metviz/ncapp:production
-    build:
-      context: .
-      dockerfile: ncapp/Dockerfile
-      args:
-        BASE_IMAGE: ${METVIZ_BASE_API:-metviz/base-api:local}
+    # why `common` is COPYed into both app images. The digest below must
+    # therefore stay equal to ncapp's, and a test asserts that it is.
+    #
+    # Built from commit 0c49d13a13029b2c263b7eb369dea18406dd91e1.
+    image: registry.met.no/met/fou/fd/adc/container-metviz/ncapp@sha256:33db46b6883bb01c9576c7e5cbd2c290d0c2159fbdd1eb227300d0d8ef36fa78
     # See ncapp: run as root so it can write the shared download-data volume.
     user: "0:0"
     working_dir: /app

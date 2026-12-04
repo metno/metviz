@@ -191,8 +191,16 @@ grep -q '^\.env$' .gitignore 2>/dev/null || echo '.env' >> .gitignore
 > the build machine, because the build context is the repository root -- but a
 > checkout is no longer what is being served.
 >
-> The compose file quoted in the next section predates that change and is kept
-> only as an illustration of the proxy and routing shape. Read
+> **And the image is now pulled, not built here** -- `docker-compose.prod.yml`
+> pins each service to an immutable digest under
+> `registry.met.no/met/fou/fd/adc/container-metviz` and carries no `build:` at
+> all, so the repository no longer has to be buildable on the serving machine.
+> It still has to be *checked out* there, because that is where the compose
+> file and the deploy script are read from.
+>
+> The compose file quoted in the next section predates both changes and is kept
+> only as an illustration of the proxy and routing shape -- in particular its
+> `image: epinux/ncmet:latest` is what `D-004` removed. Read
 > `docker-compose.prod.yml` for what is actually deployed.
 
 ---
@@ -337,9 +345,18 @@ IT wrote `https://…`. Two readings:
 
 ## 5. Bring it up + smoke test
 
+First log the box in to the registry, **as the user that runs Docker** (for a
+rootless install, that unprivileged user and not root). The credential is a
+project token scoped `read_registry` and nothing more -- asked for `pull,push`
+the registry hands back `pull` alone, which is the point: this box can fetch
+an image and cannot alter one. It is stored by `docker login` in that user's
+`~/.docker/config.json`, so it never goes near `.env`.
+
 ```bash
+docker login registry.met.no          # username: the token's name; password: the token
 cd /opt/metviz
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
 
 # Cores in use:
@@ -365,20 +382,44 @@ $C ps; $C logs -f traefik ncapp ncview
 $C down
 ```
 
-**Deploying is `docker/deploy.sh`, not `git pull`.** The code is in the image,
-so a pull changes nothing that is running. The script refuses a dirty tree and
-any branch but `main`, builds, moves `metviz/<app>:production` to what it
-built, recreates, runs five checks and then verifies that each container
-reports the commit it was meant to deploy. If a check fails it restores the
-previous commit *and* the previous image. To undo a finished deploy:
+**Deploying is `docker/deploy.sh`, not `git pull`.** The code is in the image
+and the image is named by digest in `docker-compose.prod.yml`, so a pull of the
+repository changes nothing that is running until that script runs. It refuses a
+dirty tree and any branch but `main`, fast-forwards, pulls the pinned digests,
+recreates, runs five checks, and then asks three questions of every container:
+is it on the image the file pins, is that image the one the registry serves
+under that digest, and is the commit the image claims an ancestor of HEAD. The
+last one cannot be an equality -- a commit cannot contain the digest of an
+image built from itself -- so the pin normally lags its own commit by one, and
+"ancestor" is the strongest true statement.
+
+**A deploy is therefore a change to one line.** Whoever rolls out a new build
+edits the digest, which is also the record of what is running: the file in git
+and the serving container cannot disagree without a check failing.
+
+If the checks fail, the script restores the commit it came from, which restores
+the previous digest with it, and recreates. To undo a *finished* deploy:
 
 ```bash
-docker/deploy.sh --rollback          # previous image back, no rebuild
+docker/deploy.sh --rollback          # the previously pinned digests, no rebuild
+docker/deploy.sh --no-pull           # recreate from what is on disk, no network
 ```
 
-`docker/build.sh` builds without deploying. It builds each service's pinned
-base only when that service's requirements file has changed -- the base is
-tagged with a hash of that file -- so an ordinary code build is seconds.
+`--rollback` reads the pins out of this file's own git history, so the previous
+generation needs no bookkeeping outside git; it refuses when no earlier commit
+pins a different set, rather than recreating onto the same images and
+reporting a rollback it did not perform. It leaves the checkout behind the
+default branch, and says so: the revert belongs on the default branch, or the
+next plain deploy will fast-forward straight back onto the digest that failed.
+
+`--no-pull` is the lever for an unreachable registry: the previous two
+generations are kept on the box as `metviz/<app>:production` and
+`:production-previous`, which is why nothing here is ever pruned.
+
+`docker/build.sh` still builds, for the dev compose file and for a build by
+hand. It builds each service's pinned base only when that service's
+requirements file has changed -- the base is tagged with a hash of that file --
+so an ordinary code build is seconds. Production does not call it.
 
 ### The same images are also built on MET GitLab
 
@@ -404,8 +445,21 @@ hand -- not on every branch, because an app image is 1.3-3.2 GB and the
 registry quota is not yet known. GitLab's SAST and Secret Detection run as
 well, and they are not restricted that way.
 
-**The host still builds its own images.** Nothing here pulls from
-`registry.met.no` yet, so a broken pipeline cannot affect what is serving.
+**The host pulls these images; it no longer builds any.** That is the trade
+the digest pin buys: production runs the artifact the pipeline built and can
+name it exactly, and a rollback is an immutable image rather than a rebuild
+that has to come out the same. The cost is that the pipeline is now in the
+path of a deploy -- a broken pipeline means no new digest to deploy, though it
+cannot disturb what is already serving, and `--no-pull` still works with the
+registry down.
+
+One consequence worth knowing before it surprises someone: the registry's
+cleanup policy keeps the five newest tags per image and deletes the rest after
+14 days, and this box's read-only credential cannot move a tag, so a
+long-stable deploy's commit tag can eventually age out of the registry. What is
+running and what you would roll back to are kept on the box under the two local
+names above, so this costs the ability to re-pull an old generation onto a
+*fresh* host, never a rollback on this one.
 
 **Back up:** `redis-data` + `.env` (the signing key). `download-data` is
 TTL-swept and ephemeral.
