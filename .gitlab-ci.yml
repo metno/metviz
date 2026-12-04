@@ -1,0 +1,88 @@
+# Builds the MetViz images on MET GitLab and pushes them to this project's
+# registry (registry.met.no/met/fou/fd/adc/container-metviz).
+#
+# It builds the SAME Dockerfiles that metviz-host builds locally, and it does
+# not own their names: `docker/build.sh` does, and `ci/lib.sh` asks it. Nothing
+# here changes what is built -- only where.
+#
+# The runner facts this file depends on, measured on runner 1421 (2026-12-04):
+# the shared runner takes only TAGGED jobs, `k8s-root` is the privileged one and
+# it carries the docker daemon itself, so no `services: [docker:dind]` is
+# needed. An untagged job stays pending for ever, which is why `default:` sets a
+# tag for the template jobs too.
+
+stages:
+  - base
+  - app
+  - secret-detection
+
+variables:
+  DOCKER_BUILDKIT: "1"
+  SECRET_DETECTION_ENABLED: "true"
+  AST_ENABLE_MR_PIPELINES: "true"
+
+default:
+  tags: [k8s-unpriv]
+
+include:
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+
+sast:
+  stage: app
+
+secret_detection:
+  stage: secret-detection
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+.tools:
+  image: registry.met.no/k8s/tools/docker:29.6.1-cli
+
+.docker:
+  extends: .tools
+  tags: [k8s-root]
+  before_script:
+    - docker version --format 'client {{.Client.Version}}, daemon {{.Server.Version}}'
+
+# WHY NOT EVERY BRANCH. An app image is 1.3-3.2 GB and the registry quota is
+# still unknown (plan 7.2 R3), so a push to every branch would spend an unknown
+# budget on images nobody deploys. The default branch, a release tag and a run
+# started by hand are the ones worth keeping; a branch can always be built with
+# "Run pipeline". SAST and Secret Detection are not gated this way -- they are
+# cheap and they are the point of running them.
+.images:
+  extends: .docker
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/
+
+base-viz:
+  extends: .images
+  stage: base
+  timeout: 2h
+  script:
+    - bash ci/base.sh base-viz
+
+base-api:
+  extends: .images
+  stage: base
+  timeout: 1h
+  script:
+    - bash ci/base.sh base-api
+
+ncview:
+  extends: .images
+  stage: app
+  needs: [base-viz]
+  script:
+    - bash ci/app.sh ncview
+
+ncapp:
+  extends: .images
+  stage: app
+  needs: [base-api]
+  script:
+    - bash ci/app.sh ncapp
