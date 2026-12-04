@@ -426,27 +426,69 @@ def _uncommented(text: str) -> str:
     )
 
 
-def test_the_met_allowlist_is_not_inert():
-    """F5/F15: `MET_IP_RANGES` defaulted to 0.0.0.0/0, so a middleware named
-    met-nets admitted the entire internet to every met-internal route and to
-    the Traefik dashboard, whose only other control is basic-auth.
+def test_the_dashboard_is_not_behind_an_inert_allowlist():
+    """F15: traefik.metviz.met.no resolves publicly and answered 401 from
+    anywhere, so basic-auth was the only thing in front of the router table,
+    the middleware list and every dataset URL in flight. Its router carried
+    met-nets, which defaulted to 0.0.0.0/0 and named nobody.
 
-    The real ranges are in `.env`, which is not in git, so what is assertable
-    here is the DEFAULT — and the default is what bites when a variable goes
-    missing. It must fail closed.
+    The dashboard is operator-only, so unlike the met-internal routes it can
+    be tightened on no traffic evidence at all — which is why it has its own
+    middleware rather than sharing met-nets' fate.
+    """
+    traefik = _uncommented(_service_block("traefik"))
+
+    router = [ln for ln in traefik.splitlines() if "routers.traefik-dashboard.middlewares" in ln]
+    assert len(router) == 1, router
+    assert "dashboard-nets" in router[0], router[0]
+    assert "traefik-auth" in router[0], "basic-auth must stay as well, not be replaced"
+    assert "met-nets" not in router[0], (
+        "the dashboard is back on the shared allowlist, which is held permissive"
+    )
+
+    allowlist = [ln for ln in traefik.splitlines() if "dashboard-nets.ipallowlist.sourcerange" in ln]
+    assert len(allowlist) == 1, allowlist
+    value = allowlist[0].split("sourcerange=", 1)[1].rstrip('"')
+    assert "0.0.0.0/0" not in value, "an unset variable must deny, not admit the internet"
+    for wide in ("172.18.0.0/16", "172.17.0.0/16", "172.16.0.0/12", "::/0"):
+        assert wide not in value, f"{wide} in the allowlist permits everyone"
+
+
+def test_the_met_allowlist_is_held_permissive_on_purpose():
+    """The inverse assertion, and it is deliberate.
+
+    `met-nets` still defaults to 0.0.0.0/0, so F5's enforcing half is open.
+    That is epifanio's decision of 2026-12-03 on evidence from the access log
+    that `seq-I2-real-client-ips` had just switched on, not an oversight:
+
+    - real MET clients arrive from 10.112.4.0/24, which is in neither of the
+      ranges originally named for this variable;
+    - and /bokehplot and /metviz are EMBED entry points like the public /TSP,
+      one of them observed in use by a MET Drupal site. If a site outside
+      met.no embeds either, the iframe is fetched by the end user's browser
+      from their own address, so an allowlist here blanks the plot there —
+      invisibly, because curl reports 200 either way.
+
+    This test exists so that closing it is a deliberate act with a diff,
+    rather than someone reading the 0.0.0.0/0 as the old defect and quietly
+    "fixing" it. Whoever sets MET_IP_RANGES changes this test and says what
+    evidence they had. The query to gather it is in the compose comment.
     """
     traefik = _uncommented(_service_block("traefik"))
     allowlist = [ln for ln in traefik.splitlines() if "met-nets.ipallowlist.sourcerange" in ln]
     assert len(allowlist) == 1, allowlist
-    value = allowlist[0].split("sourcerange=", 1)[1].rstrip('"')
-    assert "0.0.0.0/0" not in value, (
-        "met-nets is inert again: an unset MET_IP_RANGES must deny, not admit "
-        "the internet"
+    assert "${MET_IP_RANGES:-0.0.0.0/0}" in allowlist[0], (
+        "met-nets' default changed. If this is the deliberate enforcing step, "
+        "update this test and record the evidence; see the compose comment for "
+        "the log query that produces it."
     )
-    # And specifically not the bridge network, which looks restrictive and is
-    # not: before seq-I2-real-client-ips every client arrived as 172.18.0.1.
-    for wide in ("172.18.0.0/16", "172.17.0.0/16", "172.16.0.0/12", "::/0"):
-        assert wide not in value, f"{wide} in the allowlist permits everyone"
+    # And it must still be ON the routes it is meant to protect, so that
+    # setting the variable is all that enforcement takes.
+    ncapp = _uncommented(_service_block("ncapp"))
+    for router in ("routers.api-internal.middlewares", "routers.api.middlewares"):
+        line = [ln for ln in ncapp.splitlines() if router in ln]
+        assert len(line) == 1, (router, line)
+        assert "met-nets" in line[0], f"{router} lost the allowlist it is supposed to carry"
 
 
 def test_uvicorn_does_not_trust_a_caller_supplied_forwarded_for():

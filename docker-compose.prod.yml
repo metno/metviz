@@ -62,7 +62,7 @@ services:
       - traefik.http.routers.traefik-dashboard.entrypoints=websecure
       - traefik.http.routers.traefik-dashboard.tls.certresolver=le
       - traefik.http.routers.traefik-dashboard.service=api@internal
-      - traefik.http.routers.traefik-dashboard.middlewares=met-nets,traefik-auth,secure-headers
+      - traefik.http.routers.traefik-dashboard.middlewares=dashboard-nets,traefik-auth,secure-headers
       # TRAEFIK_DASHBOARD_USERS: htpasswd-encoded "user:hash" pairs ($$-escaped).
       # Generate with: htpasswd -nB admin | sed 's/\$/$$/g'
       - traefik.http.middlewares.traefik-auth.basicauth.users=${TRAEFIK_DASHBOARD_USERS}
@@ -149,15 +149,58 @@ services:
       # the whole internet while looking restrictive, and it is no longer even
       # the address anything arrives from. Set MET_IP_RANGES instead.
       #
-      # The DEFAULT is now fail-closed. It used to be 0.0.0.0/0, so an unset
-      # MET_IP_RANGES admitted the whole internet to /getFeatureType,
-      # /bokehplot, /metviz, /panel/Catalog, /panel/OGC_client, the catch-all
-      # AND the Traefik dashboard (audit F5, F15) -- a middleware named
-      # "met-nets" that in fact named nobody. Loopback-only is the same value
-      # deny-edge uses: if the variable goes missing, internal routes stop
-      # answering instead of opening up, and that is loud rather than silent.
-      # The real ranges live in .env (epifanio, 2026-12-03).
-      - "traefik.http.middlewares.met-nets.ipallowlist.sourcerange=${MET_IP_RANGES:-127.0.0.1/32}"
+      # STILL PERMISSIVE, AND THAT IS NOW A DECISION RATHER THAN A DEFECT.
+      # epifanio, 2026-12-03, on the evidence below: tighten the dashboard
+      # (F15) and hold this until the access log says who uses these routes.
+      #
+      # seq-I2-real-client-ips made the source IP real and was going to set
+      # MET_IP_RANGES in the same session. The log it had just switched on
+      # argued against that, for two reasons neither the audit nor its own
+      # prompt had seen:
+      #
+      #   1. Real MET clients arrive from 10.112.4.0/24, which is in NEITHER
+      #      of the two ranges the owner named (10.242.0.0/15 does not contain
+      #      it). An allowlist of the named ranges would have refused them.
+      #   2. Worse: /bokehplot and /metviz are not just "internal API". They
+      #      are EMBED entry points, the same shape as the public /TSP -- each
+      #      returns the Bokeh embed page for a dataset. A MET Drupal site was
+      #      observed embedding via /bokehplot (ClientHost 157.249.73.143).
+      #      If any of the five embedding sites outside met.no does the same,
+      #      that iframe is fetched by the END USER'S browser from whatever
+      #      address they are on, anywhere in the world -- so an allowlist
+      #      here blanks the plot on those sites, and curl would report 200
+      #      throughout. That is the WP-2 CSP lesson in a different control.
+      #
+      # So this one is gated on evidence, not on courage. The access log keeps
+      # Referer precisely so the question is answerable; after a few days of
+      # real traffic, split the internal-route requests by client and referer:
+      #
+      #   docker compose -f docker-compose.prod.yml logs traefik --no-log-prefix \
+      #     | jq -rc 'select(.RequestPath | test("^/(bokehplot|metviz|getFeatureType)"))
+      #               | [.ClientHost, (.request_Referer // "-")] | @tsv' \
+      #     | sort -u
+      #
+      # If every client is inside MET, set MET_IP_RANGES and this becomes
+      # enforcing. If any is not, those routes need to move to the public
+      # router instead, and F5 is closed by routing rather than by an
+      # allowlist. Either way it is a deliberate act with evidence behind it.
+      #
+      # Do NOT "fix" this by allowing 172.18.0.0/16 -- that permits the whole
+      # internet while looking restrictive, and since the port-driver switch
+      # it is not even the address anything arrives from.
+      - "traefik.http.middlewares.met-nets.ipallowlist.sourcerange=${MET_IP_RANGES:-0.0.0.0/0}"
+      # The dashboard's own allowlist, and the one thing WP-3 does enforce
+      # (audit F15). traefik.metviz.met.no resolves publicly (157.249.72.131)
+      # and answered 401 from anywhere, so basic-auth was its only control --
+      # one credential guess away from the router table, the middleware list
+      # and every dataset URL in flight. It carried met-nets, which was inert.
+      #
+      # Separate from met-nets ON PURPOSE: the dashboard is operator-only, so
+      # it can be tightened today on no evidence at all, while the routes
+      # above serve the public and cannot. Fail-closed default, the same value
+      # deny-edge uses -- if the variable goes missing the dashboard stops
+      # answering rather than opening up.
+      - "traefik.http.middlewares.dashboard-nets.ipallowlist.sourcerange=${TRAEFIK_DASHBOARD_IP_RANGES:-127.0.0.1/32}"
       # Blocks everything arriving via Traefik. Used for /process_data, which
       # ncview reaches directly at http://ncapp:8000 on the compose network and
       # therefore never needs an edge route at all.
