@@ -313,9 +313,35 @@ services:
     restart: unless-stopped
 
   ncview:
-    image: epinux/ncmet:latest
+    # THE IMAGE CARRIES THE CODE (D-003). `production` is the tag
+    # docker/deploy.sh moves to whatever it has just deployed, and
+    # `production-previous` is what it rolls back to. The immutable record of
+    # what this is sits on the same image as a <commit-sha> tag and as the
+    # org.opencontainers.image.revision label, which deploy.sh reads back off
+    # the running container after every recreate -- so unlike the name below,
+    # a running ncview can always say which commit it is.
+    #
+    # a later change replaces this with a registry DIGEST , after which
+    # `production` goes back to being only a retention anchor.
+    #
+    # NOT `epinux/ncmet:latest` any more: D-004's naming half. A personal
+    # account is not a deploy target, and a floating `:latest` is exactly how
+    # this stack ended up unable to say what it was running.
+    image: metviz/ncview:production
     build:
-      context: ./docker
+      # The REPO ROOT, because the app image COPYs metviz/* -- see
+      # docker/Dockerfile. The root .dockerignore is what keeps .env, .venv
+      # and .git out of that context.
+      #
+      # Build with `docker/build.sh`, not with `docker compose build`: only
+      # build.sh computes the `base-<hash>` tag that decides whether the
+      # multi-GB environment has to be rebuilt at all. This section exists so
+      # that a compose build still works on a machine that already has a
+      # base, and so CI can read the build off one file.
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        BASE_IMAGE: ${METVIZ_BASE_VIZ:-metviz/base-viz:local}
     environment:
       PORT: '7000'
       LOG_LEVEL: 'info'
@@ -344,15 +370,20 @@ services:
       PYTHONPATH: '/app:/seaice:/seaicemod:/opt/metviz'
       SEAICE_APP_ROOT: '/seaice'
       SEAICEMOD_APP_ROOT: '/seaicemod'
-    volumes:
-      - ./metviz/trj:/TRJ
-      - ./metviz/TSP:/TSP
-      - ./metviz/catalog:/Catalog
-      - ./metviz/OGC_client:/OGC_client
-      - ./metviz/common:/opt/metviz/common
-      - ./metviz/assets:/assets
-      - ./docker/entrypoint.sh:/entrypoint.sh
-    entrypoint: ["/entrypoint.sh"]
+    # NO VOLUMES, AND NO CODE BIND MOUNTS. This is the behavioural change of
+    # D-003. Until this change this service mounted /TSP, /TRJ, /Catalog,
+    # /OGC_client, /opt/metviz/common, /assets and /entrypoint.sh straight
+    # out of the checkout on this box -- so production served the git working
+    # tree, a `git pull` was a half-applied deploy and a stray `git checkout`
+    # was an outage. All seven are in the image now, and an edit to the
+    # checkout changes nothing about the running service until a rebuild.
+    #
+    # tests/test_deploy_safety.py asserts that no code mount comes back, and
+    # D-003 forbids reintroducing one here for a faster feedback loop: that
+    # belongs in docker-compose.yml, which keeps its mounts.
+    #
+    # ncview holds no state, so it needs no data volume either. The entrypoint
+    # is the image's own ENTRYPOINT, so there is no `entrypoint:` override.
     labels:
       - traefik.enable=true
       # More specific rule (Host + PathPrefix) wins over the ncapp catch-all.
@@ -392,8 +423,17 @@ services:
     restart: unless-stopped
 
   ncapp:
+    # The image carries the code (D-003); see ncview above for what the tag
+    # means and what replaces it later. ncapp and worker run the SAME
+    # image with different commands, which is why both name this one.
+    image: metviz/ncapp:production
     build:
-      context: ./ncapp
+      # The repo root: the app image COPYs ncapp/app AND metviz/common, and
+      # `common` lives outside ncapp/. See ncapp/Dockerfile.
+      context: .
+      dockerfile: ncapp/Dockerfile
+      args:
+        BASE_IMAGE: ${METVIZ_BASE_API:-metviz/base-api:local}
     # Rootless Docker maps container-root to the unprivileged host user, which
     # owns the download-data named volume — so run as root to write/read it.
     user: "0:0"
@@ -415,11 +455,13 @@ services:
       PYTHONUNBUFFERED: '1'
       PYTHONPATH: '/app:/opt/metviz'
     volumes:
-      - ./ncapp/app:/app
-      - ./metviz/common:/opt/metviz/common
+      # The DATA volume only. `./ncapp/app`, `./metviz/common` and
+      # `./metviz/assets` used to be mounted here and are in the image now
+      # (D-003). The assets had to come with them rather than be dropped:
+      # main.py reads favicon.ico and apple-touch-icon.png at module import,
+      # and branding.py inlines the brand logos on first use, both into the
+      # pages shown when something else is already broken.
       - download-data:/data/Download
-      # Brand assets, read-only: branding.py inlines the logo at import.
-      - ./metviz/assets:/assets:ro
     # No --root-path: app now lives at the domain root, not under /api.
     #
     # --forwarded-allow-ips is the compose bridge NETWORK, never '*' and never a
@@ -509,8 +551,16 @@ services:
     restart: unless-stopped
 
   worker:
+    # The same image as ncapp, with a different command -- so it is the same
+    # artifact, carrying the same `common` package as the Panel apps. That is
+    # what makes a download reproduce what was plotted, and it is
+    # why `common` is COPYed into both app images.
+    image: metviz/ncapp:production
     build:
-      context: ./ncapp
+      context: .
+      dockerfile: ncapp/Dockerfile
+      args:
+        BASE_IMAGE: ${METVIZ_BASE_API:-metviz/base-api:local}
     # See ncapp: run as root so it can write the shared download-data volume.
     user: "0:0"
     working_dir: /app
@@ -527,8 +577,8 @@ services:
       PYTHONUNBUFFERED: '1'
       PYTHONPATH: '/app:/opt/metviz'
     volumes:
-      - ./ncapp/app:/app
-      - ./metviz/common:/opt/metviz/common
+      # The data volume only; the code is in the image (D-003). It is shared
+      # with ncapp, which is how the API serves a file this worker wrote.
       - download-data:/data/Download
     command: >
       sh -c 'exec celery -A worker.celery worker --beat --loglevel=info

@@ -22,11 +22,25 @@
 # tests in CI at all -- see the queue's owner list), so neither would have
 # stopped the hand that typed the command. Belt as well as braces: the test
 # test_the_dev_compose_refuses_to_run_without_an_opt_in keeps the guard here.
+# WHAT CHANGED HERE, AND WHAT DELIBERATELY DID NOT. The images now
+# carry the code (D-003), so the build sections below moved to the repo root
+# and name a base image -- otherwise `docker compose build` here would stop
+# working. The BIND MOUNTS STAY. D-003 forbids them in docker-compose.prod.yml,
+# which is production, and keeps them here on purpose: editing a file and
+# seeing the app reload is the whole point of the dev stack, and that is where
+# PANEL_AUTORELOAD and TEMPLATE_AUTO_RELOAD belong too. A mount listed below
+# shadows the copy baked into the image, which is exactly the intent.
 services:
   ncview:
-    image: epinux/ncmet:latest
+    image: metviz/ncview:local
     build:
-      context: ./docker
+      # The repo root, because the app image COPYs metviz/* (docker/Dockerfile).
+      # Build the base first -- `docker/build.sh ncview` -- or this has nothing
+      # to build FROM.
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        BASE_IMAGE: ${METVIZ_BASE_VIZ:-metviz/base-viz:local}
     ports:
       - "7000:7000"
     environment:
@@ -65,6 +79,12 @@ services:
     #   - net
     volumes:
       # - ./metviz/seaicemod:/seaicemod
+      # NOTE the target is /trj while entrypoint.sh serves /TRJ, so this mount
+      # has never shadowed anything -- before this change the dev stack had no
+      # /TRJ at all and `panel serve /TRJ` had nothing to serve. The image now
+      # carries /TRJ, so dev gained a working trajectory app and this line is
+      # dead weight. Left as-is: the mount list is production's to not have,
+      # not this session's to tidy.
       - ./metviz/trj:/trj
       # - ./metviz/seaice:/seaice
       # - ./metviz/trajectory:/trajectory
@@ -84,8 +104,12 @@ services:
   # FastAPI service (METAPI): Panel embedding + the async download/export API
   # (POST /process_data, GET /results/{token}, GET /file_results/{token}).
   ncapp:
+    image: metviz/ncapp:local
     build:
-      context: ./ncapp
+      context: .
+      dockerfile: ncapp/Dockerfile
+      args:
+        BASE_IMAGE: ${METVIZ_BASE_API:-metviz/base-api:local}
     ports:
       - "8000:8000"
     environment:
@@ -116,8 +140,13 @@ services:
   # Celery worker (+ embedded beat) running the export task and the periodic
   # sweeper that deletes expired download files.
   worker:
+    # The same image as ncapp, with a different command.
+    image: metviz/ncapp:local
     build:
-      context: ./ncapp
+      context: .
+      dockerfile: ncapp/Dockerfile
+      args:
+        BASE_IMAGE: ${METVIZ_BASE_API:-metviz/base-api:local}
     working_dir: /app
     environment:
       TSPLOT_DOWNLOAD: '/data/Download'
