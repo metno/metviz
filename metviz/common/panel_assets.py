@@ -38,10 +38,19 @@ nowhere in our source and ``tests/test_external_origins.py`` cannot see it.
 
 ``cdn`` is only the BASE: the bridge appends ``/<package>@<version>/dist/index``
 and then, on the version production runs, hands that to RequireJS, which appends
-``.js`` again and loads it as a ``<script>``. Both spellings are therefore
-vendored, because the two bridge generations disagree about which one is
-requested. ``vendor/npm/README.md`` has the table and the reasoning; read it
-before changing anything under ``vendor/npm/``.
+``.js`` again and loads it as a ``<script>``. Several spellings are therefore
+vendored, because neither the bridge generation nor the version segment can be
+predicted from here. ``vendor/npm/README.md`` has the table and the reasoning;
+read it before changing anything under ``vendor/npm/``.
+
+**It is a Bokeh property, and the only question that matters is whether it is
+SENT.** Bokeh transmits a property only when its value differs from its
+default, so repointing the class *default* changes what Python reads and
+changes nothing in the browser: the document carries no ``cdn``, and the
+bridge's own JavaScript bundle has ``https://unpkg.com`` compiled into it as
+its default. F18 survived its first fix that way, with a green suite, for one
+production deploy. A test that asks Python what ``cdn`` is cannot see this; the
+test has to assert on the serialised document. See ``_repoint_widget_cdn``.
 
 URLs must be absolute. The apps are embedded by other sites, so a relative URL
 would resolve against the embedding page's origin.
@@ -78,50 +87,79 @@ def _panel_dist_url() -> str | None:
 _NPM_SUBPATH = "/vendor/npm"
 
 
+_CDN_PATCHED = "_metviz_cdn_injected"
+
+
 def _repoint_widget_cdn(IPyWidget, url: str) -> None:
-    """Override the class default of ``IPyWidget.cdn`` to *url*.
+    """Make every ``IPyWidget`` carry ``cdn=url`` explicitly, so it is SENT.
 
-    ``cdn`` is a **Bokeh property**, not a plain list like ``__javascript__``,
-    so none of the obvious ways to set it work and the wrong ones fail
-    *silently*. Verified against Bokeh 3.9.1 / ipywidgets_bokeh 1.8.0:
+    ``cdn`` is a **Bokeh property**, and the thing that matters about it is not
+    what Python reads back but what ends up in the serialised document. Bokeh
+    sends only properties whose value differs from their default, so a patched
+    *default* is never transmitted and the browser falls back to the JS-side
+    default compiled into the bridge's own bundle::
 
-    - ``IPyWidget.cdn = url`` replaces the ``PropertyDescriptor`` and breaks
-      the property outright.
-    - ``IPyWidget.cdn.default_value = url`` is the trap: ``default_value`` does
-      not exist on the descriptor (``hasattr`` is ``False``), so that line
-      invents an attribute Bokeh never reads, raises nothing, and leaves the
-      default at ``https://unpkg.com``. It looks exactly like a working fix.
-    - ``...property._default = url`` is what takes, and it is the only thing
-      assigned here.
-    - ``...property._raw_default`` must NOT be assigned. It is a *method* that
-      returns ``_default``; storing a string there makes the property raise
-      ``TypeError: 'str' object is not callable`` on construction.
+        gl.define((({Any:e,String:t})=>({bundle:[e],cdn:[t,"https://unpkg.com"]})))
 
-    ``_default`` is a private Bokeh attribute and there is no public route to
-    it: ``cdn`` is a documented *constructor* parameter, but Panel builds these
-    models itself (``panel.pane.ipywidget.IPyWidget._get_ipywidget`` passes only
-    its own pane params), so nothing of ours is at the construction site to pass
-    ``cdn=``. The class default is therefore the only lever, which is why
-    ``tests/test_panel_assets.py`` asserts on a real model instance: that test
-    is the only thing standing between us and a silent regression on the next
-    Bokeh upgrade.
+    That is how finding F18 survived its own fix: the first version of this
+    function assigned ``descriptor.property._default``, every Python-side
+    assertion passed, and production kept fetching widget code from
+    ``unpkg.com`` because the document carried no ``cdn`` at all.
+
+    Measured, each in a clean interpreter, asserting on ``doc.to_json()``:
+
+    ===========================================  =====================
+    strategy                                     our base in the doc
+    ===========================================  =====================
+    ``property._default = url`` (the old fix)    **no**
+    ``cdn=url`` passed at construction           yes
+    ``w.cdn = url`` after construction           yes
+    both ``_default`` AND ``cdn=url``            **no**
+    ===========================================  =====================
+
+    The last row is the trap, and it is why this function does **not** touch
+    ``_default``: patching the default makes the explicit value equal to it, at
+    which point Bokeh drops it again and the fix silently reverts. The class
+    default must stay ``https://unpkg.com``. ``tests/test_panel_assets.py``
+    asserts that, which reads backwards until you have been bitten by it.
+
+    Panel constructs these models itself
+    (``panel.pane.ipywidget.IPyWidget._get_ipywidget`` passes only its own pane
+    params), so we are not the caller and cannot pass ``cdn=``. Wrapping
+    ``__init__`` is how the value gets injected anyway, and ``setdefault``
+    leaves a caller that does pass ``cdn=`` in charge.
     """
-    try:
-        descriptor = IPyWidget.__dict__["cdn"]
-    except KeyError:  # pragma: no cover - the property would have to be renamed
+    if "cdn" not in IPyWidget.__dict__:  # pragma: no cover - would need a rename
         logger.warning("IPyWidget has no 'cdn' property; widget JS stays on the public CDN")
         return
-    descriptor.property._default = url
-    # The non-circular read: this is the route Bokeh itself takes to a class
-    # default (class_default -> themed_default -> _raw_default() -> _default).
-    # Reading back _default would only prove the assignment happened.
-    actual = IPyWidget.lookup("cdn").class_default(IPyWidget)
-    if actual != url:
-        logger.warning(
-            "could not repoint IPyWidget.cdn (reads %r, wanted %r); widget JS stays on the public CDN",
-            actual,
-            url,
-        )
+    if getattr(IPyWidget, _CDN_PATCHED, None) == url:
+        return  # already done; every app calls this, and wrappers must not nest
+
+    original = IPyWidget.__init__
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("cdn", url)
+        original(self, *args, **kwargs)
+
+    IPyWidget.__init__ = __init__
+    setattr(IPyWidget, _CDN_PATCHED, url)
+
+    # Prove it on a real instance rather than trusting the assignment: build
+    # one the way Panel does, with no cdn= of its own, and check the value is
+    # one Bokeh will actually transmit.
+    try:
+        import ipywidgets
+
+        probe = IPyWidget(widget=ipywidgets.Button(description=""))
+        sent = probe.properties_with_values(include_defaults=False)
+        if sent.get("cdn") != url:
+            logger.warning(
+                "IPyWidget.cdn is not serialised (document would carry %r); "
+                "widget JS stays on the public CDN",
+                sent.get("cdn"),
+            )
+    except Exception as exc:  # noqa: BLE001 - the probe must never break serving
+        logger.warning("could not verify IPyWidget.cdn is serialised (%s)", exc)
 
 
 def asset_url(name: str) -> str:
