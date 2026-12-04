@@ -1268,13 +1268,13 @@ def test_a_rollback_that_would_change_nothing_is_refused():
     """
     code = _uncommented((REPO / "docker" / "deploy.sh").read_text())
     start = code.index('if [ "$MODE" = rollback ]')
-    rollback = code[start : code.index("\nfi", start)]
+    rollback = code[start : code.index("fetching", start)]
 
     assert "pinned_set" in rollback, (
         "the rollback path does not read the pins out of git history, so it "
         "has no way to name the previous generation"
     )
-    assert "would change nothing" in rollback and "fail " in rollback, (
+    assert "would change nothing" in rollback and "exit 1" in rollback, (
         "the rollback path does not refuse when no earlier commit pins a "
         "different image set; it would recreate and report a rollback it did "
         "not perform"
@@ -1282,6 +1282,42 @@ def test_a_rollback_that_would_change_nothing_is_refused():
     assert "git reset --hard" in rollback, (
         "the rollback path does not restore the commit that pins the previous "
         "digests, so the compose file would still name the bad one"
+    )
+
+
+def test_a_rollback_does_not_cross_the_pre_registry_boundary():
+    """The era before the digests is not a rollback target, and that is a
+    correctness point rather than tidiness.
+
+    That compose file named a moving local tag, and the image behind the tag
+    was built from a *merge* commit — which is not an ancestor of the commit
+    that pinned the tag. Resetting onto it would therefore leave the revision
+    check unable to answer, so the script would report a failed rollback over
+    a stack that is in fact serving: the single worst answer available during
+    an incident. Crossing that boundary is a deliberate revert by hand, and
+    the refusal has to print the commands for it, because an operator reading
+    that message is already in trouble.
+    """
+    code = (REPO / "docker" / "deploy.sh").read_text()
+    start = code.index('if [ "$MODE" = rollback ]')
+    rollback = code[start : code.index("fetching", start)]
+
+    code_only = _uncommented(code)
+    guard = code_only[code_only.index('if [ "$MODE" = rollback ]') :]
+    guard = guard[: guard.index("fetching")]
+    assert re.search(r'-n "\$candidate".*\|\| continue', guard), (
+        "the rollback search does not skip a commit whose pinned set is empty, "
+        "so it would reset onto the era before the registry and then report a "
+        "failed rollback over a stack that is serving"
+    )
+    assert "metviz/ncview:production" in rollback, (
+        "the refusal does not name the local images the way back actually "
+        "uses, so it tells an operator to stop without telling them what they "
+        "still have"
+    )
+    assert "up -d --force-recreate" in rollback, (
+        "the refusal does not print the by-hand revert, so the one path out of "
+        "that state is undocumented at the moment it is needed"
     )
 
 

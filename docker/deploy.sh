@@ -230,16 +230,34 @@ PREVIOUS="$(git rev-parse HEAD)"
 # perform. That was the failure seen on 2026-12-04, when both anchor tags
 # ended up on one image and a second rollback passed every check having
 # changed nothing.
+#
+# AND IT ONLY GOES BACK TO A COMMIT THAT PINS DIGESTS. Before the registry,
+# this file named a moving local tag, and the image behind that tag was built
+# from a MERGE commit -- which is not an ancestor of the commit that pinned
+# the tag. So resetting onto that era would strand the verification below on
+# a question it cannot answer, and report a failed rollback over a stack that
+# is in fact serving. Going back across that boundary is a deliberate,
+# documented revert by hand, not a lever on this script; the message says so.
 # ---------------------------------------------------------------------------
 if [ "$MODE" = rollback ]; then
   CURRENT_PINS="$(pinned_set "")"
   TARGET=""
   while read -r sha; do
     [ -n "$sha" ] || continue
-    if [ "$(pinned_set "$sha")" != "$CURRENT_PINS" ]; then TARGET="$sha"; break; fi
+    candidate="$(pinned_set "$sha")"
+    [ -n "$candidate" ] || continue   # pre-registry: not a rollback target
+    if [ "$candidate" != "$CURRENT_PINS" ]; then TARGET="$sha"; break; fi
   done < <(git log --format=%H -- "$PROD_FILE")
-  [ -n "$TARGET" ] \
-    || fail "no earlier commit pins a different image set, so this rollback would change nothing. Deploy a known-good commit instead."
+  if [ -z "$TARGET" ]; then
+    echo "deploy: no earlier commit pins a different set of digests, so this rollback" >&2
+    echo "deploy: would change nothing. There is only one registry generation in this" >&2
+    echo "deploy: history. To go back further than the registry, revert by hand:" >&2
+    echo "deploy:   git -C \"\$PWD\" reset --hard <commit before the digests>" >&2
+    echo "deploy:   docker compose -f ${PROD_FILE} up -d --force-recreate" >&2
+    echo "deploy: the locally built generation is still on this box under" >&2
+    echo "deploy:   metviz/ncview:production and metviz/ncapp:production" >&2
+    exit 1
+  fi
   echo "deploy: rolling back ${PREVIOUS:0:8} -> ${TARGET:0:8} (the previous pinned images)"
   pinned_set "$TARGET" | sed 's/^/deploy:   /'
   git reset --hard --quiet "$TARGET"
