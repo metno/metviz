@@ -103,6 +103,47 @@ Panel app (internal service address OK), but `DOWNLOAD_ENDPOINT` is put into a
 link shown in the user's browser, so it must be browser-reachable (the public
 host in production).
 
+### State the deploy depends on that is *not* in git
+
+Three things production needs that no file in this repository holds. Each was
+added by `seq-I2-real-client-ips` (audit WP-3, F5/F6/F7) and each fails in a way
+that does not look like a missing config.
+
+- **`PANEL_COOKIE_SECRET` in `.env` is mandatory.** `docker/entrypoint.sh` used
+  to hardcode `--cookie-secret my_super_safe_cookie_secret` in this public
+  repository. It now takes the value from the environment with **no fallback**
+  and exits non-zero if it is unset in production (dev falls back, keyed on
+  `PANEL_AUTORELOAD`). Panel reads this variable *itself*, so the
+  `--cookie-secret` flag must stay off the `panel serve` line — passing both
+  makes bokeh refuse to start ("Supply cookie secret either using environment
+  variable or via explicit argument, not both"), which is a crash loop and a
+  502, not a warning. A fresh host or a restored `.env` without this key will
+  not start ncview. `docker compose -f docker-compose.prod.yml config` renders
+  the value, but it cannot catch the both-ways conflict — only starting the
+  process does.
+- **The rootless Docker port driver.** Rootlesskit's default `builtin` port
+  driver proxies inbound connections from inside the network namespace, so
+  Traefik saw `172.18.0.1` as the client for *every* request and no source-IP
+  rule or per-IP rate limit could work. The fix is a systemd drop-in
+  (`~/.config/systemd/user/docker.service.d/port-driver.conf`) setting
+  `DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns`.
+  `docker/install_rootless_docker.sh` writes it on a fresh install; an existing
+  host needs it applied by hand plus `systemctl --user restart docker`, which
+  restarts the whole stack. It costs throughput: ~100 MB/s to ~57 MB/s on a
+  5.6 MB transfer, measured. Do **not** rely on rootlesskit's
+  `--source-ip-transparent`, which defaults to true and did nothing here.
+- **`MET_IP_RANGES` and `TRAEFIK_DASHBOARD_IP_RANGES` in `.env`.** The second
+  gates the Traefik dashboard and is set. The first gates the met-internal
+  routes and is deliberately **unset**, so `met-nets` still admits everyone:
+  `/bokehplot` and `/metviz` turn out to be embed entry points like the public
+  `/TSP`, fetched by the end user's browser, so an allowlist there can blank
+  the plot on the embedding sites outside met.no. `tests/test_deploy_safety.py`
+  asserts that hold so closing it is deliberate; the compose file carries the
+  log query that would justify it.
+
+Back `.env` up before touching it — it is the only copy of
+`DOWNLOAD_SIGNING_KEY` and `PROCESS_DATA_SECRET` on the box.
+
 ### Declared browser origins
 
 A MetViz page may make the browser fetch from exactly three origins: our own

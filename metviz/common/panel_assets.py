@@ -35,8 +35,13 @@ The third is different in kind and is the reason this module exists at all.
 Every page that draws a map renders an ``ipyleaflet`` widget, and the bridge
 loads that widget's JavaScript from ``cdn`` *at runtime*, so the URL appears
 nowhere in our source and ``tests/test_external_origins.py`` cannot see it.
-See ``vendor/npm/README.md`` for the exact URL the bridge builds and why the
-vendored tree is laid out the way it is.
+
+``cdn`` is only the BASE: the bridge appends ``/<package>@<version>/dist/index``
+and then, on the version production runs, hands that to RequireJS, which appends
+``.js`` again and loads it as a ``<script>``. Both spellings are therefore
+vendored, because the two bridge generations disagree about which one is
+requested. ``vendor/npm/README.md`` has the table and the reasoning; read it
+before changing anything under ``vendor/npm/``.
 
 URLs must be absolute. The apps are embedded by other sites, so a relative URL
 would resolve against the embedding page's origin.
