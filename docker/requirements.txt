@@ -61,7 +61,7 @@ spatialpandas==0.5.0
 # half of F18 that F8 owned. `jupyter-leaflet==0.20.0` below is the npm bundle's
 # Python-side twin and the version `metviz/assets/vendor/npm` vendors.
 annotated-types==0.7.0
-anyio==4.14.0
+anyio==4.14.2
 asttokens==3.0.1
 branca==0.8.2
 certifi==2026.6.17
