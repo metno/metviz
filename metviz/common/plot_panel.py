@@ -28,6 +28,7 @@ import holoviews as hv
 import panel as pn
 import xarray as xr
 
+from .html import esc
 from .plotting import plot
 from .trajectory import to_datetime64
 from .variables import get_axis_candidates, get_plottable_vars, sort_axis_candidates
@@ -187,7 +188,7 @@ class DatasetPlotPanel:
                 self._link_time_cursor(widget)
                 self._plot_area[:] = [widget]
             except Exception as exc:
-                self._message.object = f"Could not plot **{var}**: {exc}"
+                self._message.object = f"Could not plot **{esc(var)}**: {esc(exc)}"
                 self._plot_area[:] = [self._message]
 
     def _link_time_cursor(self, widget) -> None:

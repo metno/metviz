@@ -76,6 +76,7 @@ from common.csw import (
     parse_bbox,
 )
 from common.data import load_data
+from common.html import esc, safe_url
 from common.layer_manager import LayerManager
 from common.panel_assets import localise_ipywidget_assets
 from common.plot_panel import DatasetPlotPanel
@@ -463,7 +464,7 @@ def _add_result_markers(records):
         )
         try:
             popup = HTML()
-            popup.value = f"<b>{record.title}</b><br/>{record.feature_type or ''}"
+            popup.value = f"<b>{esc(record.title)}</b><br/>{esc(record.feature_type)}"
             circle.popup = popup
         except Exception:
             pass
@@ -497,7 +498,7 @@ def _show_results(records):
             "title": r.title,
             "featureType": r.feature_type or ("WMS" if wms and r.wms_url else ""),
             "link": (
-                f'<a href="{url}" target="_blank" rel="noopener" title="Open source URL">🔗</a>'
+                f'<a href="{safe_url(url)}" target="_blank" rel="noopener" title="Open source URL">🔗</a>'
                 if url else ""
             ),
         })
@@ -1062,7 +1063,7 @@ def save_marker_properties(event):
             "name": marker.name,
             "description": marker.description
         }
-        marker.popup.value = f"""Hello <b>{marker.description}</b>"""
+        marker.popup.value = f"""Hello <b>{esc(marker.description)}</b>"""
         update_layer_manager()  # <-- Update if you want to reflect name changes
 
 

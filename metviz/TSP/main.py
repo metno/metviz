@@ -61,6 +61,7 @@ from bokeh.models import Button, Div
 from common.data import load_data
 from common.data_access import build_data_access
 from common.dataprep import datetime_coords
+from common.html import esc
 from common.logging_utils import create_logger
 from common.panel_assets import asset_url, localise_ipywidget_assets
 from common.plotting import plot, plot_quadmesh
@@ -243,7 +244,7 @@ else:
 
     if not (validate_url(url) and validate_opendap(url)):
         pn.pane.Bokeh(
-            column(Div(text=f"<br><b>Invalid URL:</b><br>   {url}  <br><br> Please provide a valid OPeNDAP URL."))
+            column(Div(text=f"<br><b>Invalid URL:</b><br>   {esc(url)}  <br><br> Please provide a valid OPeNDAP URL."))
         ).servable()
     else:
         logger.info(f"Loading dataset: {url}")
@@ -254,7 +255,7 @@ else:
             error_button = Button(label="", height=50, width=50)
             error_button.on_click(functools.partial(show_hide_widget, widget=error_div))
             pn.pane.Bokeh(
-                column(Div(text=f"<b>ValueError</b><br><br> Can't load dataset from {url} "), error_button, error_div)
+                column(Div(text=f"<b>ValueError</b><br><br> Can't load dataset from {esc(url)} "), error_button, error_div)
             ).servable()
 
     frequency_selector = pn.widgets.Select(options=FREQUENCY_OPTIONS, name="Resampling Frequency")
