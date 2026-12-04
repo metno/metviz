@@ -1,0 +1,21 @@
+# Build context for the ncapp/worker image (`docker build ./ncapp`).
+#
+# Only requirements.txt is COPYed today; `app/` arrives as a bind mount and
+# will be COPYed by seq-I6 (gl WP-2). What that makes load-bearing is the
+# celerybeat schedule below: it is a runtime artefact the worker writes INTO
+# the bind-mounted app directory, so once `app/` is part of the context it
+# would otherwise be baked into the image -- a stale beat schedule shipped as
+# if it were code. See the root .dockerignore for the rest of the reasoning.
+app/celerybeat-schedule.db
+app/**/__pycache__
+
+.env
+.env.*
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.ruff_cache
+.ipynb_checkpoints
+.DS_Store
+*.log

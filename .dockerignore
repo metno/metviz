@@ -1,0 +1,61 @@
+# Repo root build context.
+#
+# NOTHING BUILDS FROM HERE YET -- today the contexts are ./docker (48 K) and
+# ./ncapp (312 K), each with its own .dockerignore. This file exists because
+# seq-I6 (gl WP-2, D-003) makes the root the context so the app images can
+# COPY the code in, and at that moment an unignored root context sends .venv
+# (642 MB), .env (every live secret MetViz has) and the whole of .git to the
+# daemon -- and, once seq-I7 builds on a GitLab runner, over the network. It
+# is written before that happens rather than after, which is the point: the
+# commit that needs it should not also be the commit that invents it.
+#
+# Secrets first. `.env` is the only copy of DOWNLOAD_SIGNING_KEY and
+# PROCESS_DATA_SECRET on this box; a build context is not a place it belongs,
+# and a layer that once held it cannot be un-shipped.
+.env
+.env.*
+credentials.json
+ncmet.yml
+
+# The agent planning repo, symlinked in from outside the checkout. Private,
+# large, and no business in an image.
+PLANNING
+
+# Virtualenvs: 642 MB on this box, and built for the host's Python, not the
+# image's.
+.venv
+venv
+
+# Version control and tooling state.
+.git
+.gitignore
+.githooks
+.github
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.ruff_cache
+.ipynb_checkpoints
+.mypy_cache
+
+# Editor and OS droppings.
+.DS_Store
+Thumbs.db
+*.code-workspace
+.vscode
+.idea
+
+# Logs and runtime artefacts.
+*.log
+logs
+scratch
+seaice
+ncapp/app/celerybeat-schedule.db
+
+# Docs and notebooks: not needed at runtime by either image.
+doc
+notebooks
+README.md
+LICENSE
+CLAUDE.md

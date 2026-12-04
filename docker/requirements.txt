@@ -1,24 +1,145 @@
-panel
-bokeh
-netcdf4
-xarray
-bottleneck
-numpy
-cmcrameri
-matplotlib
-param
-ipykernel
-ipyleaflet
-ipywidgets_bokeh
-setuptools
-owslib
-hvplot
-pydantic
-starlette
-itsdangerous
-geolinks
-geopy
-shapely
-geopandas
-pyproj
-spatialpandas
+# ncview (the Panel apps): the whole environment, pinned.
+#
+# PROVENANCE, which is the only reason these numbers can be trusted: every
+# version here was read out of the RUNNING ncview container on metviz-host on
+# 2026-12-04 (`docker compose -f docker-compose.prod.yml exec ncview pip
+# freeze`), never resolved fresh from PyPI. So a rebuild reproduces what
+# production already serves instead of whatever is newest today -- audit
+# finding F8, and `PLANNING/decisions/D-004`.
+#
+# BOTH SECTIONS ARE LOAD-BEARING. The first is what MetViz asks for; the
+# second is the transitive closure of the first, at the versions the running
+# container has. Pinning only the direct names leaves ~80 packages floating,
+# which is F8 with a smaller surface, not F8 fixed. Measured on 2026-12-04 on
+# the ncapp set, which is small enough to resolve in one go: pinning only its
+# direct names took `python-dateutil` to 4.0.0 against production's
+# 2.9.0.post0 -- a major bump, on the time-coordinate path that
+# `common/dataprep.py` exists to keep identical between a plot and its
+# download. The same floats here; there are simply more of them.
+#
+# The Dockerfile asserts after installing that the installed set is EXACTLY
+# this file, so an incomplete closure fails the build rather than silently
+# un-pinning itself.
+#
+# TO CHANGE A VERSION: change it here, rebuild, and re-run the checks in
+# `PLANNING/TODO_gitlab_container_build.md` §10 -- including a real export.
+# Adding a direct dependency means re-taking the closure, not guessing at it.
+
+# --- what MetViz asks for directly (the 24 names this file used to hold) ---
+panel==1.9.3
+bokeh==3.9.1
+netcdf4==1.7.4
+xarray==2026.4.0
+bottleneck==1.6.0
+numpy==2.4.6
+cmcrameri==1.9
+matplotlib==3.11.0
+param==2.4.1
+ipykernel==6.31.0
+ipyleaflet==0.20.0
+ipywidgets_bokeh==1.7.0
+setuptools==82.0.1
+owslib==0.36.0
+hvplot==0.12.2
+pydantic==2.13.4
+starlette==1.3.1
+itsdangerous==2.2.0
+geolinks==0.2.3
+geopy==2.4.1
+shapely==2.1.2
+geopandas==1.1.3
+pyproj==3.7.2
+spatialpandas==0.5.0
+
+# --- the transitive closure of the above, 83 packages ---
+# Not chosen by us: these are what the 24 above pull in, at the versions
+# the running container has. `ipywidgets_bokeh==1.7.0` and `ipyleaflet==0.20.0`
+# are direct names above and matter more than the rest: audit F18's analysis is
+# specific to the 1.7.0 bridge (a RequireJS `<script>` injection, so `script-src`
+# governs), and 1.8.0 takes the `fetch()` + `new Function()` path instead. Before
+# this file was pinned a rebuild could switch generations silently, which is the
+# half of F18 that F8 owned. `jupyter-leaflet==0.20.0` below is the npm bundle's
+# Python-side twin and the version `metviz/assets/vendor/npm` vendors.
+annotated-types==0.7.0
+anyio==4.14.0
+asttokens==3.0.1
+branca==0.8.2
+certifi==2026.6.17
+cftime==1.6.5
+charset-normalizer==3.4.7
+click==8.4.1
+cloudpickle==3.1.2
+colorcet==3.2.1
+comm==0.2.3
+contourpy==1.3.3
+cycler==0.12.1
+dask==2026.6.0
+debugpy==1.8.21
+decorator==5.3.1
+executing==2.2.1
+fonttools==4.63.0
+fsspec==2026.6.0
+geographiclib==2.1
+holoviews==1.22.1
+idna==3.18
+ipython==9.14.1
+ipython_pygments_lexers==1.1.1
+ipywidgets==8.1.8
+jedi==0.20.0
+Jinja2==3.1.6
+jupyter_client==8.9.1
+jupyter_core==5.9.1
+jupyter-leaflet==0.20.0
+jupyterlab_widgets==3.0.16
+kiwisolver==1.5.0
+linkify-it-py==2.1.0
+llvmlite==0.47.0
+locket==1.0.0
+lxml==6.1.1
+Markdown==3.10.2
+markdown-it-py==4.2.0
+MarkupSafe==3.0.3
+matplotlib-inline==0.2.2
+mdit-py-plugins==0.6.1
+mdurl==0.1.2
+narwhals==2.22.1
+nest-asyncio==1.6.0
+nh3==0.3.6
+numba==0.65.1
+packaging==26.2
+pandas==3.0.3
+panel-material-ui==0.12.0
+parso==0.8.7
+partd==1.4.2
+pexpect==4.9.0
+pillow==12.2.0
+platformdirs==4.10.0
+prompt_toolkit==3.0.52
+psutil==7.2.2
+ptyprocess==0.7.0
+pure_eval==0.2.3
+pyarrow==24.0.0
+pydantic_core==2.46.4
+Pygments==2.20.0
+pyogrio==0.12.1
+pyparsing==3.3.2
+python-dateutil==2.9.0.post0
+pyviz_comms==3.0.6
+PyYAML==6.0.3
+pyzmq==27.1.0
+requests==2.34.2
+retrying==1.4.2
+six==1.17.0
+stack-data==0.6.3
+toolz==1.1.0
+tornado==6.5.7
+tqdm==4.68.3
+traitlets==5.15.1
+traittypes==0.2.3
+typing_extensions==4.15.0
+typing-inspection==0.4.2
+uc-micro-py==2.0.0
+urllib3==2.7.0
+wcwidth==0.8.1
+widgetsnbextension==4.0.15
+xyzservices==2026.3.0

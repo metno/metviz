@@ -1,0 +1,23 @@
+# Build context for the ncview image (`docker build ./docker`).
+#
+# The context is small and holds only what the image needs -- requirements.txt
+# and entrypoint.sh -- so today this file excludes almost nothing that is
+# there. It is here for the same reason as the root one: seq-I6 changes the
+# context, and a .dockerignore that arrives with the change is a .dockerignore
+# nobody checked. See the root .dockerignore for the full reasoning.
+#
+# The install scripts and the deploy script are host-side tooling: they run on
+# metviz-host, never inside the image.
+deploy.sh
+install_docker.sh
+install_rootless_docker.sh
+docker_setup_recipe.md
+
+.env
+.env.*
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.DS_Store
+*.log
