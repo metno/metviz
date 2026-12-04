@@ -62,6 +62,22 @@ thin wrapper `common/data.py` (`load_data`). Plotting (`common/plotting.py`) is
 pure functions of `(ds, choices)` — no global/UI state; widget wiring lives in
 each app's `main.py`.
 
+**Shared code is not a shared environment, and "reproduces exactly" has a
+floor.** `common/dataprep.py` importing only `numpy`/`xarray` is what makes it
+reusable; it is not what makes two runtimes agree. xarray dispatches reductions
+to whichever of `bottleneck`, `numbagg`, `flox` and `dask` happens to be
+importable, so **a resample result depends on which optional packages are
+installed, not only on this code**. Measured 2026-12-04: removing those four
+from the export image changed 248 of 450 float32 cells in a resampled CSV
+(~1–2 ULP, up to 2.7e-07 relative). They are therefore pinned in
+`ncapp/requirements.txt` as hard requirements with a comment saying why —
+dropping them as "unused" is a silent change to every downloaded file.
+`ncview` and `ncapp` still run **different** versions of xarray, numpy and
+bottleneck, so a plot and its download agree to float32 precision rather than
+literally; both sides are pinned, so the gap is recorded rather than drifting.
+Unifying them is `TODO_gitlab_container_build.md`'s, not a thing to fix in
+passing.
+
 ### Feature-type routing
 
 CF `featureType` decides which app handles a dataset.
