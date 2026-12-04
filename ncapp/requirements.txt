@@ -69,7 +69,7 @@ pyarrow==23.0.1
 #                 ModuleNotFoundError -- which is how this was found, and it
 #                 would have taken the worker down on the first deploy.
 bokeh==3.6.2
-setuptools==75.8.0
+setuptools==84.1.0
 
 # --- xarray's reduction accelerators: NOT optional, and not cosmetic ---
 #
