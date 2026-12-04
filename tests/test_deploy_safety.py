@@ -481,11 +481,23 @@ def test_the_entrypoint_carries_no_literal_cookie_secret():
     serve = [ln for ln in entrypoint.splitlines() if ln.strip().startswith("panel serve")]
     assert len(serve) == 1, "expected exactly one panel serve command"
     assert "my_super_safe_cookie_secret" not in serve[0]
-    assert "PANEL_COOKIE_SECRET" in serve[0], "the secret must come from the environment"
+    # No --cookie-secret flag AT ALL. PANEL_COOKIE_SECRET is the environment
+    # variable Panel's serve command reads for this option, and Bokeh refuses
+    # to start when the value arrives both ways: "Supply cookie secret either
+    # using environment variable or via explicit argument, not both". The
+    # first version of this fix passed both and put the Panel apps into a 502
+    # crash loop. It is also better not to: a secret on a command line is
+    # readable in `ps` by every process on the host.
+    assert "--cookie-secret" not in serve[0], (
+        "Panel reads PANEL_COOKIE_SECRET from the environment; passing the "
+        "flag as well makes bokeh refuse to start"
+    )
     # And nowhere else in the file as a FALLBACK — the failure mode that
     # would look fixed and not be. Comments excluded: the one above the guard
     # quotes the old value to say what it was, which is documentation.
     assert "my_super_safe_cookie_secret" not in _uncommented(entrypoint)
+    # The variable still has to reach the process, or nothing sets the secret.
+    assert "PANEL_COOKIE_SECRET" in _uncommented(entrypoint)
 
 
 def test_production_has_no_fallback_cookie_secret():
