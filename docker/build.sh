@@ -24,9 +24,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# The image names. A registry deploy will prefix these with
-# registry.met.no/met/fou/fd/adc/container-metviz/ and pin the compose file to
-# a digest ; until then they are local names only.
+# The image names, as built HERE. The same Dockerfiles are built by the
+# pipeline that watches this repository and pushed to
+# registry.met.no/met/fou/fd/adc/container-metviz/, which is where production
+# pulls from: docker-compose.prod.yml pins a digest under that prefix and
+# builds nothing. So these names serve the dev file and a build by hand, and
+# docker/deploy.sh keeps `:production` / `:production-previous` among them as
+# the names the deployed generations are kept under on the box.
 #
 # `epinux/ncmet:latest` is deliberately NOT among them: D-004 says a personal
 # account stops being a deploy target, and ":latest" is how the old stack

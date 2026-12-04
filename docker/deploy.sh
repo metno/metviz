@@ -1,53 +1,60 @@
 #!/usr/bin/env bash
 # Deploy the production stack from this checkout.
 #
-# THE IMAGE IS THE ARTIFACT (D-003). The containers used to mount this
-# working tree, so a deploy was `git merge` plus a recreate and a rollback was
-# `git reset --hard`. Now the code is baked into the image, which changes both
-# halves of that:
+# THE DIGEST IN THE COMPOSE FILE IS THE DEPLOY (D-003, D-004). This box no
+# longer builds anything. docker-compose.prod.yml pins each service to an
+# immutable registry digest, the images are built by the pipeline that watches
+# this repository, and this script's whole job is to make the running
+# containers agree with those digests and then prove that they do.
 #
-#   * a deploy has to BUILD -- `git merge` alone changes nothing that runs;
-#   * a rollback has to restore the previous IMAGE. `git reset --hard` on its
-#     own would restore the Dockerfiles and leave the broken container up.
+# WHAT CHANGED, AND WHY IT MADE THE SCRIPT SMALLER. When the code was baked
+# into locally built images, the deploy target was a moving tag
+# (`metviz/<app>:production`), so `git reset --hard` was not a rollback: it
+# restored the Dockerfiles and left the broken container up, and the script had
+# to re-point tags by hand to undo a bad deploy. Pinning a DIGEST in git puts
+# the artifact's identity back into the tree, so the two halves become one
+# again -- restore the commit and you have restored the image, because the
+# commit names it. That is why the failure path below is a `git reset` and a
+# recreate, with no tag surgery.
 #
-# So the deploy target is a tag. `metviz/<app>:production` is what the compose
-# file resolves and what this script moves to whatever it has just deployed;
-# `metviz/<app>:production-previous` is the image that was running before, and
-# rolling back is re-pointing the first at the second and recreating -- no
-# rebuild, which is what makes it fast enough to be a real rollback. The
-# immutable record is a <commit-sha> tag on the same image, plus an
-# org.opencontainers.image.revision label this script reads back off the
-# running container: a deploy that reports success has PROVED that what is
-# running is the commit it deployed. That proof is unconditional, and it counts
-# how many services it checked, because the way it failed in practice was not a
-# wrong answer -- it was never running at all.
+# WHAT THIS BOX MAY NOT DO. Its registry credential is read-only: asked for
+# `pull,push` the registry hands back `pull` alone. So nothing here pushes,
+# and the `production` / `production-previous` names are kept as LOCAL tags
+# only. They are not deploy targets and never were -- they are the names under
+# which the running and the previous generation stay on disk, so that a
+# rollback needs neither a network nor a credential. Keeping them is also the
+# standing rule against pruning: those two images are the way back.
 #
-# A rollback is a ONE-SHOT lever, and the script says so rather than pretending.
-# It can only move :production onto :production-previous; it cannot advance the
-# anchor, because once production is on the known-good image there is nothing
-# better to go back to. A second --rollback is therefore refused instead of
-# re-tagging an image to itself and reporting success.
+# THE ONE THING A DIGEST CANNOT SAY is which commit built it, so the image
+# carries that as org.opencontainers.image.revision and this script reads it
+# back off the running container. It cannot be HEAD -- a commit cannot contain
+# the digest of an image built from itself -- so the assertion is the honest
+# one: the revision the running image claims must be an ANCESTOR of HEAD. That
+# catches a digest from an unrelated branch, a hand-edited pin and an image
+# built from work that never landed, while admitting the normal case where the
+# pin lags its own commit by one.
 #
 # Usage:
-#   docker/deploy.sh                 # fetch, build, deploy, check (default)
-#   docker/deploy.sh --no-build      # recreate from the images already tagged
-#   docker/deploy.sh --rollback      # put :production-previous back, no build
+#   docker/deploy.sh                 # fetch, pull the pinned digests, recreate, check
+#   docker/deploy.sh --no-pull       # recreate from the images already on disk
+#   docker/deploy.sh --rollback      # back to the previously pinned digests
 #   docker/deploy.sh ncapp worker    # only these services
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 COMPOSE="docker compose -f docker-compose.prod.yml"
+PROD_FILE=docker-compose.prod.yml
 HOST="${PUBLIC_HOST:-metviz.met.no}"
 BASE="https://${HOST}"
 
-DO_BUILD=yes
+DO_PULL=yes
 MODE=deploy
 SERVICES=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --no-build) DO_BUILD=no ;;
-    --rollback) MODE=rollback; DO_BUILD=no ;;
-    -h|--help)  sed -n '2,30p' "$0"; exit 0 ;;
+    --no-pull)  DO_PULL=no ;;
+    --rollback) MODE=rollback ;;
+    -h|--help)  sed -n '2,41p' "$0"; exit 0 ;;
     -*)         echo "deploy: unknown option '$1'" >&2; exit 2 ;;
     *)          SERVICES+=("$1") ;;
   esac
@@ -60,10 +67,10 @@ fail() { echo "deploy: $*" >&2; exit 1; }
 # For the screen only; every comparison in this script is on full values.
 short() { [ -n "${1:-}" ] && printf '%s' "${1:0:12}" || printf none; }
 
-# Which image repo each service runs. ncapp and worker share one image -- the
-# same artifact with a different command -- so they roll back together, which
-# is also correct: they share the `common` package that keeps a download
-# identical to what was plotted.
+# The local names under which each service's generations are kept. ncapp and
+# worker share one image -- the same artifact with a different command -- so
+# they roll back together, which is also correct: they share the `common`
+# package that keeps a download identical to what was plotted.
 repo_for() {
   case "$1" in
     ncview)        echo metviz/ncview ;;
@@ -72,7 +79,7 @@ repo_for() {
   esac
 }
 
-# The distinct image repos behind the services being deployed.
+# The distinct local names behind the services being deployed.
 repos_for_services() {
   local svc repo
   for svc in "${SERVICES[@]}"; do
@@ -83,8 +90,24 @@ repos_for_services() {
 
 have_image() { docker image inspect "$1" >/dev/null 2>&1; }
 
-# The image id a running container is actually using. This, and not the
-# compose file or a git ref, is the truth about what is deployed.
+# What the compose file pins this service to, read through compose rather than
+# grepped, so that it is the value compose will actually resolve.
+pinned_ref() {
+  $COMPOSE config --format json 2>/dev/null \
+    | python3 -c 'import json,sys; print((json.load(sys.stdin)["services"].get(sys.argv[1]) or {}).get("image") or "")' "$1"
+}
+
+# Every digest-pinned reference in one version of the compose file, as a set.
+# Read as TEXT on purpose: this is asked of OTHER COMMITS, where there is no
+# checkout for compose to read, and the question is only "did the pins move".
+pinned_set() { # $1 = git ref, or empty for the working tree
+  { if [ -n "$1" ]; then git show "$1:${PROD_FILE}"; else cat "$PROD_FILE"; fi; } 2>/dev/null \
+    | sed -n 's/^[[:space:]]*image:[[:space:]]*\(.*@sha256:[0-9a-f]\{64\}\)[[:space:]]*$/\1/p' \
+    | sort -u
+}
+
+# The image a running container is actually using. This, and not the compose
+# file or a git ref, is the truth about what is deployed.
 running_image_id() {
   local cid
   cid="$($COMPOSE ps -q "$1" 2>/dev/null | head -1)"
@@ -92,12 +115,28 @@ running_image_id() {
   docker inspect "$cid" --format '{{.Image}}' 2>/dev/null || true
 }
 
-# A service that runs this repo, for reading the running image off it.
+# A service that runs this local name, for reading the running image off it.
 service_for_repo() {
   local svc
   for svc in "${SERVICES[@]}"; do
     [ "$(repo_for "$svc")" = "$1" ] && { echo "$svc"; return; }
   done
+}
+
+# Bring the pinned image here, or say why not. The gate is not "the pull
+# succeeded" but "the image is present": --no-pull exists precisely for the
+# case the registry is unreachable while the generation is already on disk,
+# which is the state an incident finds this box in.
+ensure_image() { # $1 = reference
+  if have_image "$1"; then
+    echo "deploy: have $1"
+    return 0
+  fi
+  [ "$DO_PULL" = yes ] || fail "$1 is not on this box and --no-pull was given"
+  echo "deploy: pulling $1"
+  docker pull --quiet "$1" >/dev/null \
+    || fail "could not pull $1 -- check the registry login (docker login registry.met.no) and that the digest exists"
+  have_image "$1" || fail "pull reported success but $1 is not here"
 }
 
 check() { # name url expected
@@ -107,10 +146,11 @@ check() { # name url expected
   [ "$code" = "$3" ]
 }
 
-# The five checks, unchanged. `curl` cannot evaluate a CSP
-# or open a WebSocket, so the last two deploy checks -- a
-# real export and a browser load with the console open -- are still a human's
-# and are not optional.
+# The five checks, unchanged. `curl` cannot evaluate a CSP or open a
+# WebSocket, so the last two deploy checks -- a real export and a browser load
+# with the console open -- are still a human's and are not optional. Only ONE
+# of these five notices a broken ncview: /TSP?url= is ncapp's embed endpoint
+# and never touches it.
 smoke_checks() {
   local ok=true
   local dataset="https://thredds.met.no/thredds/dodsC/arcticdata/obsSynop/01008"
@@ -122,87 +162,50 @@ smoke_checks() {
   [ "$ok" = true ]
 }
 
-# What `epinux/ncmet:latest` could never answer. A mutable tag plus a
-# recreate is not evidence that the new code is running: the pull could have
-# been a no-op, the tag could point where it did before, or compose could have
-# left a container alone. The image says which commit it was built from, so
-# ask the container.
-# Two questions, not one. The label says which commit the image was built from;
-# the image id says whether the container is running the image that the
-# `:production` tag names. Neither implies the other, and the pair is what makes
-# a silent compose build visible: compose resolves `build:` itself and will
-# build an image and move `:production` onto it without ever calling
-# `build.sh`, so that image carries no GIT_REVISION and reports
-# `revision=unknown` while the two ids still agree.
-check_revision() { # service, expected revision ('' = whatever :production says)
-  local svc="$1" want="$2" cid got repo tagged running ok=true
-  repo="$(repo_for "$svc")"
+# What `epinux/ncmet:latest` could never answer, now asked of a pulled image.
+# THREE questions, because no two of them imply each other:
+#
+#   1. Is the container on the image the compose file pins? A recreate can
+#      leave a container alone, and an image can be present under an old id.
+#   2. Is that image the one the registry serves under this digest? The id is
+#      a local fact; the repo digest is what ties it to the artifact the
+#      pipeline pushed, and it is the value written in the compose file.
+#   3. Does the commit the image claims exist in this history, as an ancestor
+#      of HEAD? That is what makes a hand-edited pin, or a digest from a
+#      branch that never landed, fail rather than serve.
+check_revision() { # $1 = service
+  local svc="$1" cid ref want got digest pinned running ok=true
+  ref="$(pinned_ref "$svc")"
+  [ -n "$ref" ] || { printf '  %-34s %s\n' "revision $svc" "no image in the compose file"; return 1; }
+  pinned="${ref##*@}"
+
   cid="$($COMPOSE ps -q "$svc" 2>/dev/null | head -1)"
   if [ -z "$cid" ]; then
     printf '  %-34s %s\n' "revision $svc" "no container"
     return 1
   fi
+
+  # 1. the container against the pinned image.
+  want="$(docker image inspect "$ref" --format '{{.Id}}' 2>/dev/null || true)"
+  running="$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null || true)"
+  printf '  %-30s %-14s (pin  %s)\n' "image $svc" \
+    "$(short "${running#sha256:}")" "$(short "${want#sha256:}")"
+  [ -n "$running" ] && [ "$running" = "$want" ] || ok=false
+
+  # 2. that image against the digest the compose file names.
+  digest="$(docker inspect "$running" --format '{{join .RepoDigests "\n"}}' 2>/dev/null | grep -c -- "$pinned" || true)"
+  printf '  %-30s %-14s (want %s)\n' "digest $svc" \
+    "$([ "${digest:-0}" -gt 0 ] && echo matches || echo MISSING)" "$(short "${pinned#sha256:}")"
+  [ "${digest:-0}" -gt 0 ] || ok=false
+
+  # 3. the commit the image says it was built from.
   got="$(docker inspect "$cid" \
          --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
-
-  # With --no-build the images in place are deliberately not HEAD's, so the
-  # question becomes "is the container running the image the tag names", and the
-  # expected revision is the one that image itself carries.
-  if [ -z "$want" ]; then
-    want="$(docker inspect "${repo}:production" \
-            --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
-  fi
-
-  tagged="$(docker inspect "${repo}:production" --format '{{.Id}}' 2>/dev/null || true)"
-  running="$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null || true)"
-
-  # Shortened for the screen, compared in full. An absent value prints as
-  # "none" rather than as blank, because "no label at all" is precisely the
-  # symptom of an image that compose built behind this script's back.
-  printf '  %-30s %-14s (want %s)\n' "revision $svc" \
-    "$(short "$got")" "$(short "$want")"
-  [ -n "$got" ] && [ "$got" = "$want" ] || ok=false
-
-  printf '  %-30s %-14s (tag  %s)\n' "image $svc" \
-    "$(short "${running#sha256:}")" "$(short "${tagged#sha256:}")"
-  [ -n "$running" ] && [ "$running" = "$tagged" ] || ok=false
+  printf '  %-30s %-14s (ancestor of HEAD)\n' "built from $svc" "$(short "$got")"
+  { [ -n "$got" ] && git merge-base --is-ancestor "$got" HEAD 2>/dev/null; } || ok=false
 
   [ "$ok" = true ]
 }
-
-# ---------------------------------------------------------------------------
-# Rollback mode: no git, no build. Put the previous image back.
-# ---------------------------------------------------------------------------
-if [ "$MODE" = rollback ]; then
-  for repo in $(repos_for_services); do
-    have_image "${repo}:production-previous" \
-      || fail "no ${repo}:production-previous to roll back to"
-    # A rollback moves :production onto :production-previous and cannot advance
-    # the anchor -- once you are on the known-good image there is nothing better
-    # to return to. So a SECOND rollback would re-tag an image to itself,
-    # recreate, pass every check and report "rolled back and serving" having
-    # changed nothing. Refuse instead, because the operator needs to know this
-    # is not the lever any more. Seen 2026-12-04, when the first rehearsal left
-    # ncview with both tags on one image.
-    if [ "$(docker inspect "${repo}:production" --format '{{.Id}}' 2>/dev/null || true)" \
-       = "$(docker inspect "${repo}:production-previous" --format '{{.Id}}' 2>/dev/null || true)" ]; then
-      fail "${repo}:production is already ${repo}:production-previous, so this rollback would change nothing. Deploy a known-good commit instead: docker/deploy.sh <commit>"
-    fi
-  done
-  for repo in $(repos_for_services); do
-    echo "deploy: ${repo}:production <- :production-previous"
-    docker tag "${repo}:production-previous" "${repo}:production"
-  done
-  $COMPOSE up -d --force-recreate "${SERVICES[@]}"
-  sleep 12
-  echo "deploy: checking after rollback"
-  if smoke_checks; then
-    echo "deploy: rolled back and serving"
-    exit 0
-  fi
-  echo "deploy: ROLLBACK DID NOT RESTORE SERVICE -- stop here and tell the owner (audit R9)" >&2
-  exit 1
-fi
 
 # ---------------------------------------------------------------------------
 # The guards. Unchanged: a deploy comes from a clean main, or not at all.
@@ -213,74 +216,116 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 [ "$BRANCH" = "main" ] || fail "on '$BRANCH'; production deploys from main only"
 
 PREVIOUS="$(git rev-parse HEAD)"
-echo "deploy: at ${PREVIOUS:0:8}, fetching"
-git fetch --quiet origin
-git merge --ff-only origin/main
-TARGET="$(git rev-parse HEAD)"
-if [ "$PREVIOUS" = "$TARGET" ]; then
-  # Not a no-op any more: the images may still be older than this commit, so
-  # the build below is what decides whether anything changes.
-  echo "deploy: already at ${TARGET:0:8}; rebuilding and recreating anyway"
+
+# ---------------------------------------------------------------------------
+# Rollback mode: no fetch. Go back to the digests the compose file pinned
+# BEFORE the current ones, which is the previous deployed generation by
+# construction -- the pins are in git, so the history of this file is the
+# history of the deploys. The images are on disk (they are never pruned), so
+# this needs no registry and no credential.
+#
+# It is still a one-shot lever and still says so: if no earlier commit pins a
+# different set, there is nothing to go back to and the script refuses rather
+# than recreating onto the same images and reporting a rollback it did not
+# perform. That was the failure seen on 2026-12-04, when both anchor tags
+# ended up on one image and a second rollback passed every check having
+# changed nothing.
+#
+# AND IT ONLY GOES BACK TO A COMMIT THAT PINS DIGESTS. Before the registry,
+# this file named a moving local tag, and the image behind that tag was built
+# from a MERGE commit -- which is not an ancestor of the commit that pinned
+# the tag. So resetting onto that era would strand the verification below on
+# a question it cannot answer, and report a failed rollback over a stack that
+# is in fact serving. Going back across that boundary is a deliberate,
+# documented revert by hand, not a lever on this script; the message says so.
+# ---------------------------------------------------------------------------
+if [ "$MODE" = rollback ]; then
+  CURRENT_PINS="$(pinned_set "")"
+  TARGET=""
+  while read -r sha; do
+    [ -n "$sha" ] || continue
+    candidate="$(pinned_set "$sha")"
+    [ -n "$candidate" ] || continue   # pre-registry: not a rollback target
+    if [ "$candidate" != "$CURRENT_PINS" ]; then TARGET="$sha"; break; fi
+  done < <(git log --format=%H -- "$PROD_FILE")
+  if [ -z "$TARGET" ]; then
+    echo "deploy: no earlier commit pins a different set of digests, so this rollback" >&2
+    echo "deploy: would change nothing. There is only one registry generation in this" >&2
+    echo "deploy: history. To go back further than the registry, revert by hand:" >&2
+    echo "deploy:   git -C \"\$PWD\" reset --hard <commit before the digests>" >&2
+    echo "deploy:   docker compose -f ${PROD_FILE} up -d --force-recreate" >&2
+    echo "deploy: the locally built generation is still on this box under" >&2
+    echo "deploy:   metviz/ncview:production and metviz/ncapp:production" >&2
+    exit 1
+  fi
+  echo "deploy: rolling back ${PREVIOUS:0:8} -> ${TARGET:0:8} (the previous pinned images)"
+  pinned_set "$TARGET" | sed 's/^/deploy:   /'
+  git reset --hard --quiet "$TARGET"
 else
-  echo "deploy: ${PREVIOUS:0:8} -> ${TARGET:0:8}"
+  echo "deploy: at ${PREVIOUS:0:8}, fetching"
+  git fetch --quiet origin
+  git merge --ff-only origin/main
+  TARGET="$(git rev-parse HEAD)"
+  if [ "$PREVIOUS" = "$TARGET" ]; then
+    echo "deploy: already at ${TARGET:0:8}; pulling and recreating anyway"
+  else
+    echo "deploy: ${PREVIOUS:0:8} -> ${TARGET:0:8}"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
 # What is running right now, before anything moves. This is the rollback
-# target, and it is read off the CONTAINERS rather than inferred from a tag or
-# a commit -- on the first deploy after this change there is no :production tag
-# yet, and what we must be able to get back to is the previously deployed image that is
-# serving at this moment.
+# image, and it is read off the CONTAINERS rather than inferred from a tag or
+# a commit.
 # ---------------------------------------------------------------------------
 declare -A ROLLBACK_ID=()
 for repo in $(repos_for_services); do
   svc="$(service_for_repo "$repo")"
   id=""
-  if have_image "${repo}:production"; then
+  [ -n "$svc" ] && id="$(running_image_id "$svc")"
+  if [ -z "$id" ] && have_image "${repo}:production"; then
     id="$(docker image inspect "${repo}:production" --format '{{.Id}}')"
-  elif [ -n "$svc" ]; then
-    id="$(running_image_id "$svc")"
-    [ -n "$id" ] && echo "deploy: no ${repo}:production yet; rollback target is the running ${svc} image ${id:7:12}"
   fi
   if [ -n "$id" ]; then
     ROLLBACK_ID["$repo"]="$id"
   else
     echo "deploy: WARNING -- nothing is running for ${repo} and it has no :production tag," >&2
-    echo "deploy:            so this deploy has NO automatic rollback for it." >&2
+    echo "deploy:            so the previous generation is not being kept under a name." >&2
   fi
 done
 
 # ---------------------------------------------------------------------------
-# Build. The images are the deploy; this is the step that did not exist
-# before this change.
+# Pull. This is the step that used to be a build; it is also the only step
+# that touches the network, and the only one a registry outage can stop.
 # ---------------------------------------------------------------------------
-if [ "$DO_BUILD" = yes ]; then
-  BUILD_ARGS=()
-  for svc in "${SERVICES[@]}"; do
-    case "$svc" in
-      ncview)       BUILD_ARGS+=(ncview) ;;
-      ncapp|worker) BUILD_ARGS+=(ncapp) ;;
-    esac
-  done
-  # Deduplicate: ncapp and worker are one image.
-  mapfile -t BUILD_ARGS < <(printf '%s\n' "${BUILD_ARGS[@]}" | sort -u)
-  echo "deploy: building ${BUILD_ARGS[*]} at ${TARGET:0:8}"
-  docker/build.sh --revision "$TARGET" "${BUILD_ARGS[@]}"
-else
-  echo "deploy: --no-build; deploying the images already tagged"
-fi
+declare -A PINNED_REF=()
+for svc in "${SERVICES[@]}"; do
+  [ -n "$(repo_for "$svc")" ] || continue
+  ref="$(pinned_ref "$svc")"
+  [ -n "$ref" ] || fail "the compose file pins no image for ${svc}"
+  case "$ref" in
+    *@sha256:*) : ;;
+    *) fail "${svc} is pinned to '${ref}', which is not a digest; production deploys a digest" ;;
+  esac
+  PINNED_REF["$svc"]="$ref"
+done
+for ref in $(printf '%s\n' "${PINNED_REF[@]}" | sort -u); do
+  ensure_image "$ref"
+done
 
-# Move the tags: previous first, so a failure between the two leaves a
-# rollback target rather than none.
+# Keep the two generations under local names, previous first so that a failure
+# between the two leaves the way back named rather than nothing. These are
+# retention and rollback anchors on THIS BOX; nothing is pushed, because the
+# registry credential here cannot push.
 for repo in $(repos_for_services); do
   if [ -n "${ROLLBACK_ID[$repo]:-}" ]; then
     docker tag "${ROLLBACK_ID[$repo]}" "${repo}:production-previous"
   fi
-  if [ "$DO_BUILD" = yes ]; then
-    have_image "${repo}:${TARGET}" || fail "build did not produce ${repo}:${TARGET}"
-    echo "deploy: ${repo}:production <- :${TARGET:0:8}"
-    docker tag "${repo}:${TARGET}" "${repo}:production"
-  fi
+done
+for svc in "${!PINNED_REF[@]}"; do
+  repo="$(repo_for "$svc")"
+  echo "deploy: ${repo}:production <- ${PINNED_REF[$svc]##*@}"
+  docker tag "${PINNED_REF[$svc]}" "${repo}:production"
 done
 
 # ---------------------------------------------------------------------------
@@ -296,26 +341,24 @@ done
 #
 # TWO COMPARISONS, because either one alone has a blind spot.
 #
-#  1. The commit diff, which is all this script used to do: the
-#     traefik block at PREVIOUS against the block in the tree. It sees any
+#  1. The commit diff, which is all this script used to do: the traefik block
+#     at the commit we came from against the block in the tree. It sees any
 #     change to the block, including fields 2. does not read.
 #
 #  2. The RUNNING container against what compose would now apply. The commit
-#     diff is blind whenever the running container predates PREVIOUS -- then
-#     `before == after`, this printed "unchanged; leaving it running", and the
-#     live container was missing labels that landed commits ago. Shown on
-#     2026-12-04: PREVIOUS already contained the dashboard-allowlist commit
-#     while the running traefik carried ZERO dashboard-nets labels, so audit
-#     F15 would have read as deployed while the dashboard sat behind an inert
-#     allowlist. Caught by a human inspecting the container, which is not a
-#     control.
+#     diff is blind whenever the running container predates that commit --
+#     then `before == after`, this printed "unchanged; leaving it running",
+#     and the live container was missing labels that landed commits ago. Shown
+#     on 2026-12-04: the running traefik carried ZERO dashboard-allowlist
+#     labels while the commit diff said nothing had changed, so the control
+#     read as deployed while sitting behind an inert allowlist. Caught by a
+#     human inspecting the container, which is not a control.
 #
 # Either one saying "changed" recreates. Both must say "unchanged" to leave it
-# up -- so the no-op case still works, which matters: on an earlier PR the
-# commit diff was right and traefik rightly stayed running.
+# up -- so the no-op case still works, which matters.
 # ---------------------------------------------------------------------------
 traefik_block() {  # $1 = git ref, or empty for the working tree
-  { if [ -n "$1" ]; then git show "$1:docker-compose.prod.yml"; else cat docker-compose.prod.yml; fi; } 2>/dev/null \
+  { if [ -n "$1" ]; then git show "$1:${PROD_FILE}"; else cat "$PROD_FILE"; fi; } 2>/dev/null \
     | awk '/^  traefik:/ {inblock=1; print; next} inblock && /^  [A-Za-z0-9_-]+:/ {inblock=0} inblock {print}'
 }
 
@@ -400,51 +443,65 @@ echo "deploy: checking"
 OK=true
 smoke_checks || OK=false
 
-# And that what is running is what was just built. NEVER skipped: a check you
-# can skip is a check you will skip. On 2026-12-04 this was gated on $DO_BUILD,
-# the gate did not open, and the script printed success while the containers sat
-# on compose-built images labelled revision=unknown with :production-previous
-# never set. With --no-build the expectation softens -- pass '' and each image
-# is held to its own label -- but the check still runs.
-want_rev="$TARGET"
-[ "$DO_BUILD" = yes ] || want_rev=""
+# And that what is running is what the compose file pins. NEVER skipped: a
+# check you can skip is a check you will skip. On 2026-12-04 the equivalent
+# check was gated on a build flag, the gate did not open, and the script
+# printed success while the containers sat on images nobody had verified. It
+# also counts what it checked, because the way it failed in practice was not a
+# wrong answer -- it was never running at all.
 verified=0
 expected=0
 for svc in "${SERVICES[@]}"; do
   [ -n "$(repo_for "$svc")" ] || continue
   expected=$((expected + 1))
-  if check_revision "$svc" "$want_rev"; then
+  if check_revision "$svc"; then
     verified=$((verified + 1))
   else
     OK=false
   fi
 done
-# Belt and braces for the failure mode actually seen, which was not a check
-# answering wrongly but a check that never ran at all.
 if [ "$verified" -ne "$expected" ]; then
   echo "deploy: verified $verified of $expected services -- not calling this ok" >&2
   OK=false
 fi
 
 if [ "$OK" = true ]; then
-  echo "deploy: ok at ${TARGET:0:8}"
+  if [ "$MODE" = rollback ]; then
+    echo "deploy: rolled back to ${TARGET:0:8} and serving"
+    echo "deploy: THE CHECKOUT IS NOW BEHIND origin/main. Until the digest change is"
+    echo "deploy: reverted on the default branch, the next plain deploy will fast-forward"
+    echo "deploy: and roll straight back onto the images you just left."
+  else
+    echo "deploy: ok at ${TARGET:0:8}"
+  fi
   exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# Rollback. BOTH halves, in this order: the tree first so the compose file and
-# the Dockerfiles are the previous ones, then the images, then the recreate.
-# Restoring only the commit would leave the broken image running, which is the
-# failure mode this had to fix before the bind mounts could go.
+# It failed. In rollback mode that is the end of the line: one revert attempt,
+# then stop and tell the owner, because the second theory does not belong on
+# production.
+# ---------------------------------------------------------------------------
+if [ "$MODE" = rollback ]; then
+  echo "deploy: THE ROLLBACK DID NOT RESTORE SERVICE." >&2
+  echo "deploy: stop here and tell the owner -- one revert attempt, then stop." >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Rollback after a failed deploy. ONE move, because the pins are in git: the
+# commit we came from names the images that were serving, and they are still
+# on disk. This is the half of the old script that pinning a digest deleted --
+# there is no tag to put back.
 # ---------------------------------------------------------------------------
 echo "deploy: checks FAILED, rolling back to ${PREVIOUS:0:8}" >&2
 git reset --hard --quiet "$PREVIOUS"
-for repo in $(repos_for_services); do
-  if [ -n "${ROLLBACK_ID[$repo]:-}" ]; then
-    echo "deploy: ${repo}:production <- ${ROLLBACK_ID[$repo]:7:12}" >&2
-    docker tag "${ROLLBACK_ID[$repo]}" "${repo}:production"
-  else
-    echo "deploy: no rollback image for ${repo}; it keeps the image just deployed" >&2
+for svc in "${SERVICES[@]}"; do
+  [ -n "$(repo_for "$svc")" ] || continue
+  ref="$(pinned_ref "$svc")"
+  if [ -n "$ref" ] && ! have_image "$ref"; then
+    echo "deploy: WARNING -- ${ref} is not on this box; trying to pull it" >&2
+    docker pull --quiet "$ref" >/dev/null || echo "deploy: and the pull failed" >&2
   fi
 done
 $COMPOSE up -d --force-recreate "${SERVICES[@]}"
@@ -454,6 +511,6 @@ if smoke_checks; then
   echo "deploy: rolled back to ${PREVIOUS:0:8} and serving" >&2
 else
   echo "deploy: ROLLBACK DID NOT RESTORE SERVICE." >&2
-  echo "deploy: stop here and tell the owner (audit R9: one revert attempt, then stop)." >&2
+  echo "deploy: stop here and tell the owner -- one revert attempt, then stop." >&2
 fi
 exit 1
