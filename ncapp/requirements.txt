@@ -53,7 +53,7 @@ xarray==2025.1.1
 pandas==2.2.3
 numpy==2.1.0
 netcdf4==1.7.2
-pyarrow==18.1.0
+pyarrow==23.0.1
 
 # Two names this file never declared and the vanished base silently provided.
 # Both are hard requirements, found by reading the code rather than the image:
