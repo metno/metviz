@@ -380,6 +380,33 @@ docker/deploy.sh --rollback          # previous image back, no rebuild
 base only when that service's requirements file has changed -- the base is
 tagged with a hash of that file -- so an ordinary code build is seconds.
 
+### The same images are also built on MET GitLab
+
+`.gitlab-ci.yml` builds these **same Dockerfiles** on `gitlab.met.no` and
+pushes them to `registry.met.no/met/fou/fd/adc/container-metviz`. The GitLab
+project is a **pull mirror of the GitHub repository**, so the pipeline config
+lives here, beside the Dockerfiles it builds, and a push to GitHub starts a
+pipeline once the mirror has synced -- a minute or two in practice. A forced
+sync is rate-limited and will return success *without* having run if one ran
+recently, so do not read that as "synced"; check the branch head instead.
+
+The pipeline does not decide the image names: `ci/lib.sh` asks
+`docker/build.sh --print` for them, so a pipeline build and a host build cannot
+drift apart. The one thing it must do differently is decide whether a base
+needs building: `build.sh` asks the local daemon (`docker image inspect`),
+which is right for a host that keeps its images, while every CI job starts cold
+on a runner with no layer cache, so `ci/base.sh` asks the **registry**
+(`docker manifest inspect`) for the same tag. The tag is a hash of the pinned
+requirements file in both places, which is what makes the two agree.
+
+Image builds run on the default branch, on release tags and on runs started by
+hand -- not on every branch, because an app image is 1.3-3.2 GB and the
+registry quota is not yet known. GitLab's SAST and Secret Detection run as
+well, and they are not restricted that way.
+
+**The host still builds its own images.** Nothing here pulls from
+`registry.met.no` yet, so a broken pipeline cannot affect what is serving.
+
 **Back up:** `redis-data` + `.env` (the signing key). `download-data` is
 TTL-swept and ephemeral.
 
