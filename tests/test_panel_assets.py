@@ -235,10 +235,23 @@ def _bridge_module_url(cdn: str, module: str, version: str) -> str:
     """The URL `ipywidgets_bokeh` builds for a widget module.
 
     A transcription of `split_package` / `get_cdn_url` from
-    `ipywidgets_bokeh/dist/ipywidgets_bokeh.js`. Note `file_name` defaults to
-    `"index"` with NO extension, and that `version` goes in verbatim - the
-    loader's `widen_version` returns null for a spec that already starts with
-    `^`, so this is the only URL ever tried.
+    `ipywidgets_bokeh/dist/ipywidgets_bokeh.js`, which both loader generations
+    build identically. `file_name` defaults to `"index"` with NO extension, and
+    `version` goes in verbatim.
+
+    **This is the configured base, not necessarily the URL fetched**, and the
+    difference bit us once:
+
+    - **1.7.0** (what production runs) feeds it to
+      `requirejs.config({paths: {<name>: <this>}})` and then `requirejs([name])`
+      - so **RequireJS appends `.js`** and loads it as a `<script>`. The real
+        request is `.../dist/index.js`, governed by CSP `script-src`.
+    - **1.8.0** fetches this path verbatim with `fetch()` and evaluates it with
+      `new Function()`. The real request is `.../dist/index`, governed by
+      `connect-src`.
+
+    So both spellings must be served. `test_both_spellings_are_vendored` is the
+    assertion that keeps that true; do not "tidy" either file away.
     """
     package_name, file_name = module, "index"
     sep = module.find("/")
@@ -273,6 +286,9 @@ def test_jupyter_leaflet_is_vendored_at_the_url_the_bridge_will_request():
     )
     path = _vendored_path(url)
     assert path.is_file(), f"the bridge will request {url}, which nothing answers"
+    # RequireJS (1.7.0, production) appends .js to the configured paths entry.
+    js = path.with_name(path.name + ".js")
+    assert js.is_file(), f"RequireJS will request {url}.js, which nothing answers"
     head = path.read_text(errors="ignore")[:400]
     # It must be the AMD build from npm, not the JupyterLab federated bundle
     # that the ipyleaflet wheel ships (which the loader cannot use).
@@ -339,7 +355,7 @@ def test_our_static_handler_actually_answers_that_url():
         client = AsyncHTTPClient()
         try:
             out = {}
-            for label, path in (("module", request_path), ("extensioned", request_path + ".js")):
+            for label, path in (("fetch", request_path), ("requirejs", request_path + ".js")):
                 try:
                     response = await client.fetch(f"http://127.0.0.1:{port}{path}")
                     out[label] = (response.code, len(response.body))
@@ -350,10 +366,49 @@ def test_our_static_handler_actually_answers_that_url():
             server.stop()
 
     result = asyncio.run(fetch_all())
-    code, size = result["module"]
-    assert code == 200, f"our own server does not serve {request_path} ({code})"
-    assert size > 100_000, f"served {size} bytes; that is not the bundle"
-    # The loader asks for an extensionless path and does not retry with .js.
-    # unpkg answered the extensionless form with a redirect; we must serve it
-    # directly, so the ".js" spelling being absent is the correct state.
-    assert result["extensioned"][0] == 404, "the .js spelling should not be what answers"
+    # BOTH must answer. ipywidgets_bokeh 1.7.0 (production) goes through
+    # RequireJS, which appends .js; 1.8.0 fetches the extensionless path. An
+    # earlier version of this test asserted the .js spelling must 404, which
+    # encoded a wrong reading of the loader and would have shipped maps that
+    # silently stopped drawing. Only the console caught it.
+    for label in ("fetch", "requirejs"):
+        code, size = result[label]
+        assert code == 200, f"our own server does not serve the {label} spelling ({code})"
+        assert size > 100_000, f"{label} spelling served {size} bytes; that is not the bundle"
+
+
+def test_both_spellings_are_vendored():
+    """`index` and `index.js` must both exist, with identical bytes.
+
+    Which one the browser asks for depends on the installed `ipywidgets_bokeh`,
+    and the two generations disagree:
+
+    - 1.7.0 configures a RequireJS `paths` entry and calls `requirejs([name])`,
+      so RequireJS appends `.js` and loads a `<script>` -> `index.js`.
+    - 1.8.0 calls `fetch()` on the path verbatim -> `index`.
+
+    `docker/requirements.txt` does not pin the package (finding F8), so an image
+    rebuild can move production from one to the other without any change of
+    ours. Serving both is the only version-proof answer, and it is cheap.
+
+    This test exists because the first version of this work read 1.8.0 in a
+    local venv while production ran 1.7.0, vendored `index` alone, and would
+    have 404'd against our own host with the maps silently not drawing.
+    """
+    import hashlib
+
+    from ipyleaflet import Map
+
+    leaflet_map = Map()
+    base = _vendored_path(
+        _bridge_module_url(
+            f"{ASSET_BASE}/vendor/npm",
+            leaflet_map._view_module,
+            leaflet_map._view_module_version,
+        )
+    )
+    extensioned = base.with_name(base.name + ".js")
+    for path in (base, extensioned):
+        assert path.is_file(), f"{path.name} is not vendored"
+    digests = {hashlib.sha256(p.read_bytes()).hexdigest() for p in (base, extensioned)}
+    assert len(digests) == 1, "the two spellings must be the same bundle"
