@@ -1,0 +1,92 @@
+# syntax=docker/dockerfile:1
+
+# metviz/base-viz: the pinned pip environment for ncview, and nothing else.
+#
+# This is the slow, multi-GB half of the ncview image. It is a SEPARATE image
+# rather than a stage of one, because the property the split exists for --
+# "an unchanged requirements file is never rebuilt" -- has to
+# survive two things that a layer cache does not:
+#
+#   * `--no-cache`, which is how this project rebuilds, and
+#   * a cold builder, which is every job on the GitLab k8s runners (hand-off
+#     answer H9: no shared layer cache, every DinD job starts cold).
+#
+# As its own image tagged `base-<hash of this directory's requirements.txt>`,
+# "unchanged environment, no rebuild" is a property of the TAG: docker/build.sh
+# skips the build when that tag already exists, and CI can do the same
+# against the registry. As a stage it would be a property of the cache, which
+# is exactly what those two situations take away. H9's advice, is what this shape is for.
+#
+# The context is ./docker (48 K), not the repo root: a base needs only its
+# requirements file, and a tiny context is also a base tag that no source
+# change can invalidate. The APP image is the one that takes the root as its
+# context -- see ./Dockerfile.
+#
+# Pinned by digest, not by tag: `python:3.13.7` is the version the running
+# ncview container reports (3.13.7, GCC 14.2.0), and the digest is that tag's
+# content on 2026-12-04. A tag moves when its OS layers are rebuilt; a digest
+# does not. Audit F8, D-004.
+FROM python:3.13.7@sha256:fe841081ec55481496a4ab25e538833741295d57d2abdec8d38d74d65fb4715b
+
+# The install happens OUTSIDE /app, and the file is kept where it lands so an
+# image can always say what it was built from (`cat /opt/build/requirements.txt`).
+# /app is left empty for the app image to COPY into: when the base installed
+# there, every app image carried a stale requirements.txt among its source.
+WORKDIR /opt/build
+
+COPY requirements.txt requirements.txt
+
+# Installing and then PROVING the result, because a pinned file that pip
+# quietly adds to is not a pinned environment. The assertion compares the
+# installed distributions against requirements.txt exactly: an unpinned
+# transitive dependency, a version pip had to move, or a name the closure
+# missed all fail the build here rather than three weeks later in a rebuild
+# that behaves differently. `pip check` catches an inconsistent set that
+# happens to match the file.
+#
+# It lives in THIS file and not in the app image on purpose: this is the image
+# that installs, so this is the only place the assertion can be true. The app
+# image installs nothing and asserts nothing -- it copies source on top of a
+# base that has already proved itself, and ./Dockerfile asserts THAT instead.
+RUN <<'SH'
+set -eu
+pip install --no-cache-dir -r requirements.txt
+pip check
+python - <<'PY'
+import re, sys
+from importlib.metadata import distributions
+norm = lambda s: re.sub(r"[-_.]+", "-", s).lower()
+# pip and wheel ship with the base image and are deliberately not pinned here.
+ignore = {"pip", "wheel"}
+want = {}
+for line in open("requirements.txt"):
+    line = line.split("#")[0].strip()
+    if line:
+        name, version = line.split("==")
+        want[norm(name)] = version
+have = {norm(d.metadata["Name"]): d.version
+        for d in distributions() if d.metadata["Name"]}
+have = {k: v for k, v in have.items() if k not in ignore}
+extra = {k: have[k] for k in have.keys() - want.keys()}
+missing = sorted(want.keys() - have.keys())
+moved = {k: (want[k], have[k]) for k in want.keys() & have.keys() if want[k] != have[k]}
+if extra or missing or moved:
+    print("requirements.txt does not describe the installed environment:", file=sys.stderr)
+    print("  unpinned extras:   ", extra, file=sys.stderr)
+    print("  pinned but absent: ", missing, file=sys.stderr)
+    print("  version moved:     ", moved, file=sys.stderr)
+    sys.exit(1)
+print(f"environment pinned exactly: {len(want)} packages")
+PY
+SH
+
+# Recorded so the app image can assert it is built on the environment it
+# thinks it is, and so `docker image inspect` on a base says which file made
+# it. docker/build.sh sets this to the hash it tagged the image with.
+ARG REQUIREMENTS_HASH=unset
+ENV METVIZ_REQUIREMENTS_HASH=${REQUIREMENTS_HASH}
+LABEL org.opencontainers.image.title="metviz base-viz" \
+      org.opencontainers.image.description="Pinned pip environment for the MetViz Panel apps" \
+      no.met.metviz.requirements-hash="${REQUIREMENTS_HASH}"
+
+WORKDIR /app

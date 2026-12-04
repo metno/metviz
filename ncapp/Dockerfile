@@ -1,96 +1,106 @@
 # syntax=docker/dockerfile:1
 
-# ncapp and worker: the FastAPI METAPI and the Celery export worker, which run
-# the same image with different commands. An environment only -- `ncapp/app`
-# and `metviz/common` still arrive as compose bind mounts; baking them in is
-# seq-I6's work (PLANNING/TODO_gitlab_container_build.md gl WP-2, D-003).
+# metviz/ncapp: the FastAPI METAPI and the Celery export worker -- one image,
+# run with two different commands -- with their code and the shared `common`
+# package IN THE IMAGE. D-003.
 #
-# THIS FILE USED TO BE `FROM epinux/ncprocess`, four lines long: an untagged
-# image in a personal account, not in this repo, no longer on the box, and
-# with its own unknown requirements.txt. ncapp and worker could not be rebuilt
-# anywhere. D-004 ends that; the requirements beside this file are the
-# dependency closure of a `pip freeze` taken inside the running container on
-# 2026-12-04, before anything changed, and they are the only record of what
-# `ncprocess` provided.
+# Until this change the image was an environment only: `./ncapp/app:/app` and
+# `./metviz/common:/opt/metviz/common` arrived as compose bind mounts from the
+# checkout on metviz-host, which *is* production. docker/Dockerfile says what
+# that cost and why it ended.
 #
-# WHAT THAT BASE CARRIED, and what happens to each (its layers are still
-# readable in `docker image history metviz-ncapp`):
-#   a venv at /home/user/venv     -- gone. It was owned by a user the
-#                                    containers do not run as (`user: "0:0"`),
-#                                    which was incoherent and unintentional.
-#                                    Packages now install into the image's own
-#                                    site-packages. Dropping in-container root
-#                                    is audit F14, seq-I3-supply-chain's.
-#   ENV PYTHONPATH=/app           -- deliberately NOT reinstated. Both compose
-#                                    files already set PYTHONPATH to
-#                                    `/app:/opt/metviz` for ncapp and worker,
-#                                    so the inherited value was overridden and
-#                                    never in effect. A second source of truth
-#                                    for an import path is the kind of
-#                                    inherited noise this file is shedding.
-#   EXPOSE 80                     -- replaced by the port the app actually
-#                                    listens on. It is why `docker ps` reported
-#                                    80/tcp for a service bound to 8000.
-#                                    Documentation only: nothing publishes a
-#                                    port, and Traefik is told the port
-#                                    explicitly by
-#                                    `traefik.http.services.api.loadbalancer.server.port=8000`.
-#   CMD ["/start.sh"]             -- gone, and nothing replaces it. Both
-#                                    compose files give each service its own
-#                                    `command:`, and the two differ (uvicorn
-#                                    vs. celery), so any CMD here would be a
-#                                    third spelling that nothing runs.
+# THE CONTEXT IS THE REPO ROOT (it has to be: `common` lives outside ncapp/),
+# so the root .dockerignore is what keeps .env, .venv and .git out of the
+# build. ncapp/.dockerignore still applies to the BASE build, whose context is
+# ./ncapp -- and the celerybeat glob in it is load-bearing here: the worker
+# writes its beat schedule into the app directory, so without it a stale
+# schedule would be baked in as if it were code.
 #
-# Pinned by digest, not by tag. python:3.13-slim rather than the 3.12.3 that
-# `ncprocess` ran: epifanio's call, 2026-12-04. Two of the 59 pins move as a
-# consequence and the requirements file names both -- numpy 2.0.2 has no cp313
-# wheel, and numba had no 3.13 support before 0.61.0. Everything else is
-# production's version exactly, and the export is byte-identical to what
-# production writes today.
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+# The pip environment is metviz/base-api, built from ./Dockerfile.base and
+# passed in below; that file says why the split is two images and not two
+# stages, and why there are two bases rather than one.
 
-WORKDIR /app
+ARG BASE_IMAGE=metviz/base-api:local
+FROM ${BASE_IMAGE}
 
-COPY requirements.txt requirements.txt
+# Re-declared after FROM: an ARG before FROM is not in scope afterwards.
+ARG BASE_IMAGE=metviz/base-api:local
+ARG BASE_REQUIREMENTS_HASH=
+ARG GIT_REVISION=unknown
 
-# Installing and then PROVING the result, because a pinned file that pip
-# quietly adds to is not a pinned environment. The assertion compares the
-# installed distributions against requirements.txt exactly: an unpinned
-# transitive dependency, a version pip had to move, or a name the closure
-# missed all fail the build here rather than later, in a rebuild that behaves
-# differently from the one before it. `pip check` catches an inconsistent set
-# that happens to match the file.
+# This source must not end up on the wrong environment. See
+# docker/Dockerfile for the full reasoning; it matters most for the export
+# path, where the installed set decides the BYTES: four of the packages in
+# requirements.txt change xarray's arithmetic by their presence alone.
 RUN <<'SH'
 set -eu
-pip install --no-cache-dir -r requirements.txt
-pip check
-python - <<'PY'
-import re, sys
-from importlib.metadata import distributions
-norm = lambda s: re.sub(r"[-_.]+", "-", s).lower()
-# pip and wheel ship with the base image and are deliberately not pinned here.
-ignore = {"pip", "wheel"}
-want = {}
-for line in open("requirements.txt"):
-    line = line.split("#")[0].strip()
-    if line:
-        name, version = line.split("==")
-        want[norm(name)] = version
-have = {norm(d.metadata["Name"]): d.version
-        for d in distributions() if d.metadata["Name"]}
-have = {k: v for k, v in have.items() if k not in ignore}
-extra = {k: have[k] for k in have.keys() - want.keys()}
-missing = sorted(want.keys() - have.keys())
-moved = {k: (want[k], have[k]) for k in want.keys() & have.keys() if want[k] != have[k]}
-if extra or missing or moved:
-    print("requirements.txt does not describe the installed environment:", file=sys.stderr)
-    print("  unpinned extras:   ", extra, file=sys.stderr)
-    print("  pinned but absent: ", missing, file=sys.stderr)
-    print("  version moved:     ", moved, file=sys.stderr)
-    sys.exit(1)
-print(f"environment pinned exactly: {len(want)} packages")
-PY
+if [ -n "${BASE_REQUIREMENTS_HASH}" ]; then
+  if [ "${BASE_REQUIREMENTS_HASH}" != "${METVIZ_REQUIREMENTS_HASH:-}" ]; then
+    echo "base image mismatch: this app expects requirements hash" >&2
+    echo "  ${BASE_REQUIREMENTS_HASH}" >&2
+    echo "but ${BASE_IMAGE} was built from" >&2
+    echo "  ${METVIZ_REQUIREMENTS_HASH:-<none>}" >&2
+    exit 1
+  fi
+  echo "base image matches requirements hash ${BASE_REQUIREMENTS_HASH}"
+fi
 SH
 
-# The port uvicorn is told to bind in both compose files. See EXPOSE above.
+# The API and the worker. Both compose files set WORKDIR/working_dir to /app
+# and PYTHONPATH to /app:/opt/metviz, and the commands are `uvicorn main:app`
+# and `celery -A worker.celery`, so both modules must sit at the top of /app.
+COPY ncapp/app /app
+
+# The same shared contract ncview carries, at the same import root. See
+# docker/Dockerfile: two copies at one commit is not drift.
+COPY metviz/common /opt/metviz/common
+
+# Brand assets. ncapp genuinely reads this directory -- main.py does
+# `_ICONS = _load_icons()` at module level, so favicon.ico and
+# apple-touch-icon.png are read AT IMPORT, and branding.py's logos are read on
+# first use through an lru_cache. Both are inlined into the pages shown when
+# something else is broken, which is why they do not depend on a disk read at
+# request time.
+#
+# The whole directory and not the handful of files in use today: a brand is a
+# JSON file naming its own logo, so cherry-picking would turn adding a brand
+# into a silently missing image. The worker shares this image and needs none
+# of it; it costs ~6 MB.
+COPY metviz/assets /assets
+
+# A mis-COPY must fail the build, not the deploy.
+RUN <<'SH'
+set -eu
+for mod in /app/main.py /app/worker.py /app/download_api.py /app/branding.py; do
+  [ -f "$mod" ] || { echo "missing $mod in the image" >&2; exit 1; }
+done
+[ -f /opt/metviz/common/dataprep.py ] || { echo "missing common/dataprep.py" >&2; exit 1; }
+[ -f /assets/favicon.ico ] || { echo "missing /assets/favicon.ico" >&2; exit 1; }
+# The beat schedule is a runtime artefact. If one is in the image, the
+# .dockerignore that excludes it has stopped working.
+! ls /app/celerybeat-schedule* >/dev/null 2>&1 \
+  || { echo "a celerybeat schedule was baked into the image" >&2; exit 1; }
+echo "image carries the api, the worker, common and the assets"
+SH
+
+# The port uvicorn is told to bind in both compose files. It replaces the
+# EXPOSE 80 inherited from the vanished `epinux/ncprocess`, which is why
+# `docker ps` used to report 80/tcp for a service listening on 8000.
+# Documentation only: nothing publishes a port in production, and Traefik is
+# told the port explicitly by
+# `traefik.http.services.api.loadbalancer.server.port=8000`.
 EXPOSE 8000
+
+# So that a running container can say which commit it is .
+# docker/deploy.sh reads this back after a recreate.
+LABEL org.opencontainers.image.title="metviz ncapp" \
+      org.opencontainers.image.description="MetViz METAPI and Celery export worker" \
+      org.opencontainers.image.source="https://github.com/metno/metviz" \
+      org.opencontainers.image.revision="${GIT_REVISION}" \
+      no.met.metviz.base-image="${BASE_IMAGE}"
+ENV METVIZ_GIT_REVISION=${GIT_REVISION}
+
+# No CMD and no ENTRYPOINT on purpose: ncapp runs uvicorn and the worker runs
+# celery, both given by `command:` in each compose file, and a third spelling
+# here is one nothing would run. See ./Dockerfile.base on the CMD this image's
+# ancestor carried.
