@@ -1336,3 +1336,82 @@ def test_a_rollback_says_the_checkout_is_now_behind_main():
         "a successful rollback does not warn that the default branch still "
         "pins the failed digest and the next deploy will re-apply it"
     )
+
+
+def _traefik_rendered_snippet() -> str:
+    """The python `traefik_rendered` pipes `compose config` into, lifted out of
+    deploy.sh so it can be run on a crafted input.
+
+    Reading the shipped code rather than a copy of it is the point: the thing
+    that broke here was a one-character escaping difference, and a
+    reimplementation in the test would have been written with the fix in it.
+    """
+    deploy = (REPO / "docker" / "deploy.sh").read_text()
+    body = deploy[deploy.index("traefik_rendered() {") :]
+    start = body.index("python3 -c '") + len("python3 -c '")
+    return body[start : body.index("'\n}", start)]
+
+
+def test_the_traefik_comparison_unescapes_what_compose_escapes():
+    """Otherwise the comparison reports a difference on every deploy.
+
+    ``docker compose config`` prints a value as it is *written* — escaping and
+    all — while the container carries the value compose actually *applied*, and
+    compose turns ``$$`` into a literal ``$``. The dashboard's basicauth label
+    is a bcrypt hash, which is almost entirely ``$`` separators, so the two
+    sides could never agree on it: ``$$2y$$05$$…`` against ``$2y$05$…``.
+
+    The script then recreated traefik on every deploy and announced that the
+    running container did not match the file. That is not a harmless false
+    alarm: a control that always says "changed" can never say that something
+    changed, so the comparison this test guards had silently stopped carrying
+    information. Seen on 2026-12-04, on a deploy that recreated traefik with
+    nothing about traefik having changed.
+    """
+    import json as _json
+    import subprocess
+
+    escaped = "admin:$$2y$$05$$WI5CHkUkQs4hJVr.iF9.suZO"
+    rendered = {
+        "services": {
+            "traefik": {
+                "image": "traefik:v3.7.5",
+                "command": ["--providers.docker=true"],
+                "labels": {
+                    "traefik.http.middlewares.traefik-auth.basicauth.users": escaped,
+                    "traefik.enable": "true",
+                    "com.example.ignored": "$$keep-out",
+                },
+                "logging": {"driver": "json-file", "options": {"max-size": "50m"}},
+            }
+        }
+    }
+    out = subprocess.run(
+        ["python3", "-c", _traefik_rendered_snippet()],
+        input=_json.dumps(rendered), capture_output=True, text=True, check=True,
+    ).stdout
+    got = _json.loads(out)
+
+    users = got["labels"]["traefik.http.middlewares.traefik-auth.basicauth.users"]
+    assert users == "admin:$2y$05$WI5CHkUkQs4hJVr.iF9.suZO", (
+        f"the rendered side still carries compose's escaping ({users!r}), so it "
+        f"can never equal the value the running container has"
+    )
+    # And the rest of the normalisation still holds: only traefik.* labels.
+    assert "com.example.ignored" not in got["labels"]
+    assert got["log_driver"] == "json-file" and got["log_options"] == {"max-size": "50m"}
+
+
+def test_the_compose_file_really_does_escape_a_dollar():
+    """Guards the test above from passing vacuously.
+
+    If the basicauth hash ever left the compose file, the escaping test would
+    still pass on its crafted input while proving nothing about this stack. The
+    two together say: production has an escaped value, and the comparison
+    accounts for escaping.
+    """
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    assert "$$" in compose, (
+        "no value in the production compose file is escaped any more, so the "
+        "escaping test above no longer describes this stack"
+    )

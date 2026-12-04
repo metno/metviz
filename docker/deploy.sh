@@ -322,10 +322,16 @@ for repo in $(repos_for_services); do
     docker tag "${ROLLBACK_ID[$repo]}" "${repo}:production-previous"
   fi
 done
-for svc in "${!PINNED_REF[@]}"; do
-  repo="$(repo_for "$svc")"
-  echo "deploy: ${repo}:production <- ${PINNED_REF[$svc]##*@}"
-  docker tag "${PINNED_REF[$svc]}" "${repo}:production"
+# One line per IMAGE, not per service: ncapp and worker share an artifact, and
+# tagging it twice printed the same move twice and read like a bug.
+for repo in $(repos_for_services); do
+  for svc in "${!PINNED_REF[@]}"; do
+    if [ "$(repo_for "$svc")" = "$repo" ]; then
+      echo "deploy: ${repo}:production <- ${PINNED_REF[$svc]##*@}"
+      docker tag "${PINNED_REF[$svc]}" "${repo}:production"
+      break
+    fi
+  done
 done
 
 # ---------------------------------------------------------------------------
@@ -367,21 +373,45 @@ traefik_block() {  # $1 = git ref, or empty for the working tree
 # bookkeeping labels cannot produce a false difference. Only `traefik.*`
 # labels are read: the image's own OCI labels appear on the container and not
 # in the compose file, and comparing those would recreate on every deploy.
+#
+# `$$` IS UNESCAPED HERE, and without that the comparison is worthless.
+# `compose config` prints a value as it is written in the file, escaping and
+# all, while the container carries the value compose actually applied -- and
+# compose turns `$$` into a literal `$`. The dashboard's basicauth label holds
+# a bcrypt hash, which is nothing but `$` separators, so the two sides differed
+# for ever on that one label: `$$2y$$05$$...` against `$2y$05$...`. The
+# comparison therefore said "the running traefik does not match" on every
+# single deploy, which is the loud failure mode of a control that has quietly
+# stopped answering -- it cannot report a difference that matters when it
+# always reports one. Found on 2026-12-04 by reading the output of a deploy
+# that had no reason to recreate traefik and did.
 traefik_rendered() {
   $COMPOSE config --format json 2>/dev/null | python3 -c '
 import json, sys
+
+def unescape(value):
+    """`$$` as compose applies it: a literal `$`. Applied to every string,
+    not only to labels, because any value in the file may be escaped."""
+    if isinstance(value, str):
+        return value.replace("$$", "$")
+    if isinstance(value, list):
+        return [unescape(v) for v in value]
+    if isinstance(value, dict):
+        return {k: unescape(v) for k, v in value.items()}
+    return value
+
 svc = json.load(sys.stdin)["services"]["traefik"]
 labels = svc.get("labels") or {}
 if isinstance(labels, list):
     labels = dict(l.split("=", 1) for l in labels)
 log = svc.get("logging") or {}
-print(json.dumps({
+print(json.dumps(unescape({
     "image": svc.get("image"),
     "command": svc.get("command") or [],
     "labels": {k: v for k, v in labels.items() if k.startswith("traefik.")},
     "log_driver": log.get("driver"),
     "log_options": log.get("options") or {},
-}, sort_keys=True))'
+}), sort_keys=True))'
 }
 
 traefik_running() {
