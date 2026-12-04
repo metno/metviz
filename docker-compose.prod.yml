@@ -172,18 +172,74 @@ services:
       #      throughout. That is the WP-2 CSP lesson in a different control.
       #
       # So this one is gated on evidence, not on courage. The access log keeps
-      # Referer precisely so the question is answerable; after a few days of
-      # real traffic, split the internal-route requests by client and referer:
+      # Referer precisely so the question is answerable: split the
+      # internal-route requests by client and referer.
       #
-      #   docker compose -f docker-compose.prod.yml logs traefik --no-log-prefix \
-      #     | jq -rc 'select(.RequestPath | test("^/(bokehplot|metviz|getFeatureType)"))
-      #               | [.ClientHost, (.request_Referer // "-")] | @tsv' \
-      #     | sort -u
+      # TWO THINGS THE FIRST VERSION OF THIS COMMENT GOT WRONG, both found by
+      # trying to run it on metviz-host rather than by rereading it:
+      #
+      #   a. It said "after a few days of real traffic". There are no few
+      #      days. Traefik's access log is its CONTAINER's json-file log, so
+      #      `up -d --force-recreate traefik` starts a new container, and the
+      #      old one -- with every line of evidence -- is removed with it.
+      #      Measured 2026-12-04: after a deploy at 08:47 the log began at
+      #      08:47:27, and the previous container's ~950 lines, including the
+      #      35 distinct client addresses that proved the port-driver switch
+      #      worked, were gone. `ls ~/.local/share/docker/containers` showed
+      #      five directories for five containers: nothing is kept for a
+      #      container that no longer exists. The 100m x 10 rotation bounds
+      #      the log; the recreate TRUNCATES it to nothing.
+      #      So the evidence must be COPIED OUT BEFORE A DEPLOY, and whoever
+      #      closes this hold collects across deploys, appending each time:
+      #
+      #        docker compose -f docker-compose.prod.yml logs traefik \
+      #          --no-log-prefix >> ~/metviz-access-evidence.jsonl
+      #
+      #      This applies to every soak in both plans, not just this one --
+      #      seq-I4-enforce-limits' CSP report-only soak reads ncapp's
+      #      container log and is reset by exactly the same event.
+      #
+      #   b. It used `jq`, which IS NOT INSTALLED on metviz-host
+      #      (`command -v jq` is empty). An instrument that cannot run on the
+      #      box it is written for is not an instrument. python3 is there:
+      #
+      #        python3 -I -c 'import sys,json,collections
+      #        R=("/bokehplot","/metviz","/getFeatureType")
+      #        c=collections.Counter()
+      #        for ln in sys.stdin:
+      #            ln=ln.strip()
+      #            if not ln.startswith("{"): continue
+      #            try: r=json.loads(ln)
+      #            except Exception: continue
+      #            p=str(r.get("RequestPath",""))
+      #            m=next((x for x in R if p.startswith(x)), None)
+      #            if m: c[(m, r.get("ClientHost"), r.get("request_Referer") or "-")]+=1
+      #        for (route,cl,rf),n in sorted(c.items(), key=lambda kv:(-kv[1],str(kv[0]))):
+      #            print(n, route, cl, rf, sep="\t")' \
+      #          < ~/metviz-access-evidence.jsonl
+      #
+      #      It keeps the ROUTE, which the jq one-liner dropped. That matters:
+      #      /bokehplot and /metviz are the embed entry points this hold is
+      #      about, while /getFeatureType is not, and without the route a
+      #      client that only ever called /getFeatureType is indistinguishable
+      #      from one embedding a plot. Verified on a fixture: /panel/TSP
+      #      excluded, repeats counted, a non-JSON line skipped, a missing
+      #      Referer rendered "-".
       #
       # If every client is inside MET, set MET_IP_RANGES and this becomes
       # enforcing. If any is not, those routes need to move to the public
       # router instead, and F5 is closed by routing rather than by an
       # allowlist. Either way it is a deliberate act with evidence behind it.
+      #
+      # What the evidence says so far, and it still argues for the hold:
+      # 2026-12-03 (~45 min, 6 clients) four met.no clients on /bokehplot plus
+      # 10.112.4.92 on /metviz and /panel/Catalog; 2026-12-04 (26 min after the
+      # deploy, 3 clients) 10.112.4.92 is the BUSIEST client on the host at 43
+      # of 84 requests. 10.112.4.0/24 is in neither range the owner named, in
+      # both samples. No client outside MET has yet been seen on these routes,
+      # and no sample yet carries a Referer -- consistent with server-side
+      # fetches rather than browser iframes, which is the shape that would
+      # make enforcement safe, but 70 minutes of log is not days of it.
       #
       # Do NOT "fix" this by allowing 172.18.0.0/16 -- that permits the whole
       # internet while looking restrictive, and since the port-driver switch
