@@ -38,6 +38,7 @@ import panel as pn
 import xarray as xr
 from bokeh.models import HoverTool
 from common.data_access import build_data_access
+from common.html import esc
 from common.panel_assets import asset_url, localise_ipywidget_assets
 from common.polarmap import GEBCO_POLAR_STEREO_NORTH_CRS, gebco_north_wms_layer
 from common.trajectory import (
@@ -246,7 +247,7 @@ def build_line(label: str, index: int) -> Polyline:
 
     line = Polyline(locations=locations, fill=False)
     line.popup = HTML(
-        f"""<b>{label}</b><br><b>Total trajectory length:</b> <br>{total_length_m / 1000:.2f} km<br><b>Total trajectory duration:</b> <br>{duration_hours:.2f} hours ({duration_days:.2f} days)."""
+        f"""<b>{esc(label)}</b><br><b>Total trajectory length:</b> <br>{total_length_m / 1000:.2f} km<br><b>Total trajectory duration:</b> <br>{duration_hours:.2f} hours ({duration_days:.2f} days)."""
     )
     return line
 
@@ -408,9 +409,9 @@ def makeplot(variable: str, idx, trajectory: int) -> hv.Overlay:
     value = float(ds[variable].isel(time=pos).values)
     marker_message = HTML()
     marker_message.value = (
-        f"<p><b>Time</b>: {timestep}<br />"
-        f"<b>Location</b>: {center_lat}, {center_lon}<br />"
-        f"<b>{ylabel}</b>: {value}</p>"
+        f"<p><b>Time</b>: {esc(timestep)}<br />"
+        f"<b>Location</b>: {esc(center_lat)}, {esc(center_lon)}<br />"
+        f"<b>{esc(ylabel)}</b>: {esc(value)}</p>"
     )
     try:
         marker = Marker(location=center, draggable=False)

@@ -45,6 +45,7 @@ import panel as pn
 from bokeh.models import Button, Div
 
 from .download import get_download_link
+from .html import esc, safe_url
 from .widgets import build_download_widget, build_metadata_widget, show_hide_widget
 
 # Resampling-frequency labels offered in the download panel. "--" means "do not
@@ -229,7 +230,7 @@ def _request_download(
         try:
             link = get_download_link(json.dumps(spec))
         except Exception as exc:  # surface failures in the UI rather than swallow them
-            event_log.text = f'<span style="color:#b00">Download request failed: {exc}</span>'
+            event_log.text = f'<span style="color:#b00">Download request failed: {esc(exc)}</span>'
             return
 
-        event_log.text = f'<a href="{link}" target="_blank" rel="noopener"><b>Download your file</b></a>'
+        event_log.text = f'<a href="{safe_url(link)}" target="_blank" rel="noopener"><b>Download your file</b></a>'
