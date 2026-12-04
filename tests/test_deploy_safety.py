@@ -373,15 +373,41 @@ def test_the_report_route_is_publicly_reachable():
         assert "/csp-report" not in "".join(line), private
 
 
-def test_unsafe_inline_is_present_and_unsafe_eval_is_not():
-    """'unsafe-inline' is a real weakening and is declared, not implied: Bokeh
-    and Panel emit inline <script> and <style> blocks. 'unsafe-eval' is left
-    OUT on purpose -- if it turns out to be needed, the report-only soak says
-    so and WP-7 adds it knowingly rather than us guessing now."""
+def test_script_src_declares_inline_eval_and_blob():
+    """Every weakening of script-src is written out rather than left implied
+    (the audit plan's rule 3). All three are real weakenings.
+
+    'unsafe-inline': Bokeh and Panel emit inline <script> and <style> blocks,
+    so the policy cannot hold without it today.
+
+    'unsafe-eval' and blob': the earlier spelling of this test asserted that
+    eval was ABSENT, on purpose, so that adding it could not be a quiet edit
+    -- the report-only soak had to say it was needed first. It has.
+
+    Two instruments, and only one names a file. The sink logs that eval
+    happens, never which script did it; Firefox's console attributes, and
+    splits the 17 blocks across ipywidgets_bokeh.js (5), jupyter-leaflet's
+    index.js (5), bokeh-gl.min.js (4) and panel.min.js (3). Two of those four
+    are Panel and Bokeh core, so this is not the widget bridge alone and the
+    WP-7 flip without eval would blank every page, not only the maps.
+
+    blob: has at least two sources and one is ours -- the embed script ncapp
+    returns fetches autoload.js as a Blob, URL.createObjectURL's it and
+    appends that as a <script>; es-module-shims.min.js does the same for
+    module shims. Which one the reported blocks came from is not established;
+    that both do it is, which is why blob: cannot be dropped later as the
+    bridge's. The worker-src blob: entry is a different directive either way.
+
+    With all three present script-src constrains almost nothing -- an
+    injected string runs. The policy's remaining value is in the origin
+    directives, which the tests above pin, so a weakening THERE still fails.
+    """
     policy = _csp_label("contentSecurityPolicyReportOnly")
-    assert "script-src 'self' 'unsafe-inline'" in policy
+    assert "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:" in policy
     assert "style-src 'self' 'unsafe-inline'" in policy
-    assert "unsafe-eval" not in policy
+    # script-src only. Stylesheets need no eval and none was ever reported,
+    # so a second occurrence means a directive grew one by accident.
+    assert policy.count("'unsafe-eval'") == 1, policy
 
 
 # --------------------------------------------------------------------------
