@@ -17,19 +17,35 @@
 
 Two themes, both of them lessons rather than theory.
 
-**Production must not read the working tree while it is running.** The stack
-is bind-mounted straight from a git checkout, so anything that re-reads files
-at request time turns `git pull` into an unannounced — and half-applied —
-deploy. That is not hypothetical: a branch switch once took every HTML page to
-500 because Jinja picked up new templates while the Python modules stayed as
-they were.
+**Production must not read the working tree at all.** This file used to prove
+a narrower thing — that a running app does not *re-read* the tree — because
+the stack was bind-mounted straight from a git checkout and that was the best
+available. It was earned the hard way: a branch switch once took every HTML
+page to 500 because Jinja picked up new templates while the Python modules
+stayed as they were.
+
+That premise is now gone rather than mitigated (D-003). The images
+carry the code, no compose bind mount supplies any of it, and an edit to the
+checkout changes nothing about the running service until a rebuild. So the
+property asserted here is now the strong one — **no application file reaches a
+production container except through the image** — and the old outage is
+impossible rather than merely avoided.
+
+Both are kept. The template caching and the `--autoreload` discipline are
+still asserted below, because they are what makes that outage impossible
+*inside* the image too, and because a reintroduced mount plus a live reload is
+the one combination that would bring the whole class back. A test that only
+checked the mounts would pass on a stack that reloads its own baked code
+mid-request.
 
 **A control that disappears looks exactly like a control that works.** The
 CORS headers once vanished because a router outlived the middleware it named,
 and nothing failed loudly. So the access log, the log rotation and the
 content-security policy are asserted here too: `curl` cannot tell you that
 nobody is recording who calls this service, and it cannot evaluate a CSP at
-all.
+all. The deploy script's own rollback is in that company now: once the code is
+in the image, a `git reset --hard` rollback still *runs* and still reports
+success while changing nothing that serves traffic.
 """
 
 from __future__ import annotations
@@ -53,7 +69,13 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_templates_are_cached_by_default():
-    """No TEMPLATE_AUTO_RELOAD in the environment means the tree is inert."""
+    """No TEMPLATE_AUTO_RELOAD in the environment means the files are inert.
+
+    Still asserted after D-003 put the code in the image: the image is a
+    filesystem too, and a container that re-reads it at request time would
+    reopen the 500-on-half-updated-templates outage that this file's docstring
+    records — this time on a `docker cp` or an `exec`, with no git involved.
+    """
     import download_api
     import main
 
@@ -63,7 +85,13 @@ def test_templates_are_cached_by_default():
 
 
 def test_template_edit_is_invisible_while_running(tmp_path):
-    """Editing a template on disk must not change what a running app renders."""
+    """Editing a template on disk must not change what a running app renders.
+
+    The in-process half of the property. The whole property needs both this
+    and `test_no_application_file_reaches_production_through_a_mount` below:
+    this one says the app would not notice an edit, that one says production
+    cannot be shown one in the first place.
+    """
     import main
     from fastapi.testclient import TestClient
 
@@ -94,6 +122,11 @@ def test_panel_autoreload_is_opt_in():
 
     Inspects the command line rather than the whole file, so prose in the
     comments explaining the flag does not trip it.
+
+    What `--autoreload` would watch changed with D-003 — the baked copy in the
+    image, not the checkout — but not whether it may be on in production. A
+    Panel app reloading itself mid-session is the same half-applied deploy it
+    always was, and it is now one that no git operation explains.
     """
     entrypoint = (REPO / "docker" / "entrypoint.sh").read_text()
     serve = [ln for ln in entrypoint.splitlines() if ln.strip().startswith("panel serve")]
@@ -160,11 +193,28 @@ def test_traefik_block_ignores_changes_to_other_services():
 
 
 def test_deploy_recreates_traefik_when_it_cannot_tell():
-    """Unparseable config must fail towards recreating, not towards skipping."""
+    """Unparseable config must fail towards recreating, not towards skipping.
+
+    Both comparisons have to fail that way, and there are now two:
+    the commit diff, and the running container against the rendered compose
+    file. Either coming back empty means "I do not know", and the only safe
+    reading of that is a recreate — an unnecessary couple of seconds against a
+    control that is quietly off.
+    """
     script = (REPO / "docker" / "deploy.sh").read_text()
+
+    # 1. The commit diff.
     assert 'if [ -z "$before" ] || [ -z "$after" ]; then' in script
     guard = script[script.index('if [ -z "$before" ]'):]
-    assert "SERVICES+=(traefik)" in guard[: guard.index("elif")]
+    assert "recreate_traefik=yes" in guard[: guard.index("elif")]
+
+    # 2. The running container.
+    assert 'if [ -z "$rendered" ] || [ -z "$running" ]; then' in script
+    guard = script[script.index('if [ -z "$rendered" ]'):]
+    assert "recreate_traefik=yes" in guard[: guard.index("elif")]
+
+    # And the flag is what adds the service, once, however it was set.
+    assert '[ "$recreate_traefik" = yes ] && SERVICES+=(traefik)' in script
 
 
 # --------------------------------------------------------------------------
@@ -191,10 +241,349 @@ def _service_block(name: str) -> str:
 
 
 def test_every_service_is_named_in_the_compose_file():
-    """Guards the two tests below: a renamed service would silently pass
+    """Guards the tests below: a renamed service would silently pass
     them by matching nothing, so prove the names resolve first."""
     for name in PROD_SERVICES:
         assert _service_block(name).strip(), name
+
+
+# ---------------------------------------------------------------------------
+# The images carry the code (D-003).
+#
+# This is the section whose premise inverted. The question used to be
+# "does the running app re-read the tree?", because the tree was mounted into
+# it and the answer could only ever be "not while it is running". Now the
+# question is the one that actually protects production: "can an application
+# file reach a container at all without going through a build?"
+#
+# These tests read the compose file and the Dockerfiles as text. That is the
+# right altitude for them: the property is a statement about what the deploy
+# is allowed to contain, it has to hold on a laptop with no Docker, and the
+# real images are proved by building and deploying them, which no offline test
+# can do.
+# ---------------------------------------------------------------------------
+
+#: Everything the two app images must carry, as (compose mount target,
+#: repository source). The targets are absolute paths inside the container and
+#: several are part of the public interface — /TSP is the URL segment
+#: `panel serve /TSP` creates — so they are not free to rename.
+CODE_PATHS = {
+    "/TSP": "metviz/TSP",
+    "/TRJ": "metviz/trj",
+    "/Catalog": "metviz/catalog",
+    "/OGC_client": "metviz/OGC_client",
+    "/opt/metviz/common": "metviz/common",
+    "/assets": "metviz/assets",
+    "/app": "ncapp/app",
+    "/entrypoint.sh": "docker/entrypoint.sh",
+}
+
+#: The volumes production is allowed to keep: state, not code. `letsencrypt`
+#: holds the ACME account and certificates, `download-data` the exported files
+#: between the worker writing one and ncapp serving it, `redis-data` the
+#: Celery broker's append-only file.
+DATA_VOLUMES = ("download-data", "redis-data", "letsencrypt")
+
+
+def _service_volumes(name: str) -> list[str]:
+    """The volume entries of one service, as written."""
+    out, inside = [], False
+    for line in _service_block(name).splitlines():
+        if re.match(r"^    [A-Za-z0-9_-]+:", line):
+            inside = line.strip().startswith("volumes:")
+            continue
+        if inside and line.strip().startswith("- "):
+            out.append(line.strip()[2:].strip())
+    return out
+
+
+def _dockerfile(name: str) -> str:
+    return (REPO / name).read_text()
+
+
+def test_no_application_file_reaches_production_through_a_mount():
+    """The headline property of D-003, and the inverse of what this file
+    used to assert.
+
+    A bind mount of a repository path is how production used to get its code,
+    and it is the one thing that would make an edit to this checkout change a
+    running container again. So no service may mount anything from the
+    repository — not one of CODE_PATHS, and not some new path either, which is
+    why this rejects every host-path mount rather than checking a list.
+    """
+    for service in PROD_SERVICES:
+        for volume in _service_volumes(service):
+            source = volume.split(":")[0]
+            assert not source.startswith(("./", "../", "/", "$", "~")), (
+                f"{service} mounts the host path {source!r}. Production serves "
+                "the image (D-003); if this is state, give it a named volume, "
+                "and if it is code it belongs in the Dockerfile."
+            )
+
+
+def test_production_keeps_its_data_volumes():
+    """Removing the code mounts must not take the state with them.
+
+    The counterpart to the test above, and the reason it is worth writing: the
+    change that removed seven bind mounts from this file could as easily have
+    removed the three that matter. `download-data` is shared between ncapp and
+    worker and an export is unreachable without it; `letsencrypt` holds the
+    ACME account, and losing it means re-issuing certificates against Let's
+    Encrypt's rate limits.
+    """
+    declared = set()
+    for service in PROD_SERVICES:
+        for volume in _service_volumes(service):
+            declared.add(volume.split(":")[0])
+    for name in DATA_VOLUMES:
+        assert name in declared, f"the {name} volume is no longer mounted anywhere"
+
+    # And still declared at the top level, or compose would invent a fresh
+    # anonymous volume on every recreate.
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    top_level = compose[compose.rindex("\nvolumes:") :]
+    for name in DATA_VOLUMES:
+        assert f"  {name}:" in top_level, f"{name} is not a declared named volume"
+
+
+@pytest.mark.parametrize(
+    "dockerfile,targets",
+    [
+        ("docker/Dockerfile", ("/TSP", "/TRJ", "/Catalog", "/OGC_client",
+                               "/opt/metviz/common", "/assets", "/entrypoint.sh")),
+        ("ncapp/Dockerfile", ("/app", "/opt/metviz/common", "/assets")),
+    ],
+)
+def test_the_app_images_copy_what_the_mounts_used_to_supply(dockerfile, targets):
+    """Every path that was a mount is now a COPY.
+
+    Written as the same table from the other side: a mount removed from the
+    compose file without a COPY added here is a container missing its code,
+    which looks like a working deploy and a blank page.
+    """
+    text = _dockerfile(dockerfile)
+    copies = dict(
+        re.findall(r"^COPY\s+(\S+)\s+(\S+)\s*$", text, re.M)
+    )
+    for target in targets:
+        assert target in copies.values(), (
+            f"{dockerfile} does not COPY anything to {target}"
+        )
+        source = next(s for s, d in copies.items() if d == target)
+        assert source == CODE_PATHS[target], (
+            f"{dockerfile} copies {source} to {target}, expected "
+            f"{CODE_PATHS[target]}"
+        )
+
+
+def test_common_is_in_both_app_images():
+    """`common` is the shared contract, so it must be in both artifacts.
+
+    common/dataprep.py is the single source of truth for how a dataset is
+    opened and cleaned, which is what keeps a downloaded file equal to what
+    was plotted. The Panel apps and the export worker are different
+    images, so each needs its own copy at the same import root. Two copies at
+    one commit is not drift — a bind mount that can differ per container is,
+    and that is what this replaced.
+    """
+    for dockerfile in ("docker/Dockerfile", "ncapp/Dockerfile"):
+        assert "COPY metviz/common /opt/metviz/common" in _dockerfile(dockerfile), dockerfile
+
+
+def test_the_app_images_build_from_the_repo_root():
+    """A COPY of metviz/common is only possible with the root as context.
+
+    And once the root is the context, the root .dockerignore is the only thing
+    keeping .env — the single copy of DOWNLOAD_SIGNING_KEY and
+    PROCESS_DATA_SECRET on this box — out of the build, and out of the network
+    once this is built on a CI runner.
+    """
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+    for service in ("ncview", "ncapp", "worker"):
+        block = _service_block(service)
+        assert "context: ." in block, f"{service} does not build from the repo root"
+
+    ignore = (REPO / ".dockerignore").read_text()
+    for secret in (".env", ".venv", ".git", "PLANNING"):
+        assert any(
+            line.strip() == secret for line in ignore.splitlines()
+        ), f"the root .dockerignore does not exclude {secret}"
+    del compose
+
+
+def test_the_pip_environment_is_a_separate_base_image():
+    """The base/app split of §5.1: the app images install nothing.
+
+    It is what makes a code deploy cheap — a COPY rather than a multi-GB pip
+    run — and it is the only reason baking the code in is affordable at all.
+    An app image that grew a `pip install` would quietly take the environment
+    off its pinned base and put it back into every deploy.
+    """
+    for dockerfile in ("docker/Dockerfile", "ncapp/Dockerfile"):
+        text = _uncommented(_dockerfile(dockerfile))
+        assert "pip install" not in text, (
+            f"{dockerfile} installs packages; that belongs in its .base"
+        )
+        assert "requirements.txt" not in text, (
+            f"{dockerfile} reads requirements.txt; that belongs in its .base"
+        )
+    for base in ("docker/Dockerfile.base", "ncapp/Dockerfile.base"):
+        text = _uncommented(_dockerfile(base))
+        assert "pip install --no-cache-dir -r requirements.txt" in text, base
+
+
+def test_the_base_images_still_prove_their_environment():
+    """The environment assertion has to survive the split.
+
+    Each Dockerfile asserted, after installing, that the installed
+    distributions are exactly its requirements file — which is what turns "two
+    builds agreed once" into a property that survives being built on a GitLab
+    runner. Moving the install into a base image is exactly the kind of change
+    that drops it silently, so it is asserted here that it moved with it.
+    """
+    for base in ("docker/Dockerfile.base", "ncapp/Dockerfile.base"):
+        text = _dockerfile(base)
+        assert "pip check" in text, base
+        assert "does not describe the installed environment" in text, base
+        assert "from importlib.metadata import distributions" in text, base
+        assert "sys.exit(1)" in text, base
+
+
+def test_the_app_images_record_the_commit_they_carry():
+    """A running container must be able to say which commit it is.
+
+    The one thing `epinux/ncmet:latest` could never answer, and the reason
+    the tagging scheme forbids a floating tag as a deploy target. deploy.sh reads this
+    label back off the running container after a recreate, so a deploy that
+    reports success has proved it, rather than assumed that moving a tag
+    changed anything.
+    """
+    for dockerfile in ("docker/Dockerfile", "ncapp/Dockerfile"):
+        text = _dockerfile(dockerfile)
+        assert "ARG GIT_REVISION" in text, dockerfile
+        assert 'org.opencontainers.image.revision="${GIT_REVISION}"' in text, dockerfile
+    deploy = (REPO / "docker" / "deploy.sh").read_text()
+    assert 'org.opencontainers.image.revision' in deploy, (
+        "deploy.sh does not check what is actually running"
+    )
+
+
+def test_no_service_deploys_from_a_personal_account():
+    """D-004's naming half, finished here.
+
+    `epinux/ncmet:latest` was a personal-account name on an image this
+    repository builds in full, and an untagged `epinux/ncprocess` was a base
+    that vanished from the box and took the ability to rebuild ncapp with it.
+    Neither may come back by name.
+    """
+    for name in ("docker-compose.prod.yml", "docker-compose.yml",
+                 "docker/Dockerfile", "docker/Dockerfile.base",
+                 "ncapp/Dockerfile", "ncapp/Dockerfile.base"):
+        text = _uncommented((REPO / name).read_text())
+        assert "epinux/" not in text, f"{name} still names a personal account"
+
+
+def test_build_and_compose_agree_on_the_image_names():
+    """One source of truth for the image names.
+
+    docker/build.sh builds and tags them, the compose file resolves them and
+    deploy.sh moves `:production` between them. Three files naming the same
+    images is how a deploy ends up recreating a container onto an image nobody
+    built — so if they ever disagree, this is where it shows.
+    """
+    build = (REPO / "docker" / "build.sh").read_text()
+    deploy = (REPO / "docker" / "deploy.sh").read_text()
+    compose = (REPO / "docker-compose.prod.yml").read_text()
+
+    for repo in ("metviz/ncview", "metviz/ncapp"):
+        assert f"{repo}:production" in compose, f"{compose!r} does not run {repo}"
+        assert repo in deploy, f"deploy.sh does not know about {repo}"
+    # build.sh composes the names from a namespace and a leaf, so assert the
+    # pieces rather than the joined string.
+    for leaf in ("base-viz", "base-api", "ncview", "ncapp"):
+        assert f"{leaf}" in build, f"build.sh does not build {leaf}"
+    assert 'NS="metviz"' in build
+
+    # And the base the compose file would build against is the pointer
+    # build.sh moves, not a tag nobody maintains.
+    for service, var in (("ncview", "METVIZ_BASE_VIZ"), ("ncapp", "METVIZ_BASE_API")):
+        block = _service_block(service)
+        assert var in block, f"{service} does not take its base from {var}"
+        assert ":local}" in block, f"{service}'s base default is not the build.sh pointer"
+
+
+def test_the_base_is_skipped_rather_than_rebuilt_when_unchanged():
+    """The reason for the split has to be a property of the tag.
+
+    "The multi-GB environment is rebuilt only when a requirements file
+    changes" is the whole justification for two images instead of one. As a
+    layer cache it would not survive `--no-cache` — how this project has built
+    here — nor a cold CI runner, which every container-in-container job starts
+    as. As a `base-<hash of the requirements file>` tag that
+    build.sh skips when it exists, it survives both.
+    """
+    build = (REPO / "docker" / "build.sh").read_text()
+    assert "sha256sum" in build, "build.sh does not hash the requirements file"
+    assert "base-${VIZ_HASH}" in build and "base-${API_HASH}" in build
+    assert "already exists; the environment has not changed" in build
+
+
+def test_deploy_builds_and_rolls_back_to_the_previous_image():
+    """Once the code is in the image, a commit rollback is not a rollback.
+
+    This is the sharpest edge of the whole change and the reason the plan
+    required it in the same PR that removed the bind mounts: `git reset --hard`
+    restores the Dockerfiles and leaves the broken container serving, while
+    reporting that it rolled back. The first failed deploy after this merge
+    would have had no way back.
+
+    So deploy.sh must do both — the tree for the config, the image for the
+    code — and it must learn to build at all, because `git merge` alone now
+    changes nothing that runs.
+    """
+    deploy = (REPO / "docker" / "deploy.sh").read_text()
+    code = _uncommented(deploy)
+
+    assert "docker/build.sh" in code, "deploy.sh does not build"
+    assert "git reset --hard" in code, "deploy.sh no longer restores the tree"
+    assert ":production-previous" in code, "deploy.sh has no previous image to restore"
+    # The rollback path must re-point :production, not only reset the tree.
+    rollback = code[code.rindex("checks FAILED") :]
+    assert "docker tag" in rollback, (
+        "deploy.sh's rollback does not restore the previous image, so it would "
+        "report a rollback while leaving the failed image running"
+    )
+    # And the guards that make it safe to run at all are still there.
+    assert "--untracked-files=no" in code and "production deploys from main only" in code
+
+
+def test_deploy_reads_the_running_traefik_and_not_only_the_commit():
+    """The blind spot that was owed to this session.
+
+    `traefik_block "$PREVIOUS"` diffs the compose file at two commits and
+    never consults the running container, so whenever that container predates
+    PREVIOUS the comparison says "unchanged" and leaves a container missing
+    labels that landed commits ago. Measured on 2026-12-04: the running
+    traefik carried zero dashboard-nets labels while PREVIOUS already
+    contained them, so audit F15 would have read as deployed with the
+    dashboard behind an inert allowlist.
+
+    The opposite case must keep working — an unchanged config must leave
+    traefik up — so the fix is a second comparison, against the container, and
+    not an unconditional recreate.
+    """
+    deploy = (REPO / "docker" / "deploy.sh").read_text()
+    code = _uncommented(deploy)
+    assert "docker inspect" in code, "deploy.sh never looks at the running container"
+    assert "traefik_running" in code and "traefik_rendered" in code
+    # Both comparisons survive: the commit diff has reach the container
+    # comparison does not, and vice versa.
+    assert "traefik_block" in code
+    assert "leaving it running" in code, (
+        "deploy.sh always recreates traefik now, which the open end explicitly "
+        "ruled out as a fix"
+    )
+
 
 
 def test_the_edge_keeps_an_access_log():
