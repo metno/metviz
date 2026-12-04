@@ -42,9 +42,11 @@
 #                                    third spelling that nothing runs.
 #
 # Pinned by digest, not by tag. python:3.13-slim rather than the 3.12.3 that
-# `ncprocess` ran: epifanio's call, 2026-12-04, on the measurement that numpy
-# 2.0.2 is the one pin of the 46 with no cp313 wheel, so it moves to 2.1.0 and
-# everything else is production's version exactly.
+# `ncprocess` ran: epifanio's call, 2026-12-04. Two of the 59 pins move as a
+# consequence and the requirements file names both -- numpy 2.0.2 has no cp313
+# wheel, and numba had no 3.13 support before 0.61.0. Everything else is
+# production's version exactly, and the export is byte-identical to what
+# production writes today.
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 WORKDIR /app
