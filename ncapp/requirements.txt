@@ -118,6 +118,17 @@ kombu==5.4.2
 llvmlite==0.44.0
 locket==1.0.0
 MarkupSafe==3.0.2
+# ADDED 2026-12-04 to complete the closure, which stopped being closed when
+# Dependabot `metno/metviz#50` bumped `bokeh` 3.6.2 -> 3.8.2: 3.8 brings
+# `narwhals` and nothing pinned it, so the Dockerfile's assertion failed the
+# build with `unpinned extras: {'narwhals'}`. That assertion
+# did exactly its job -- an incomplete closure fails the build instead of
+# silently un-pinning itself.
+#
+# The running container has neither `bokeh` 3.8.2 nor this package (it is on
+# 3.6.2), so this line exists only because that bump is on `main`. If the
+# bokeh bump is reverted, this goes with it.
+narwhals==2.30.0
 numba==0.61.2
 numpy-groupies==0.11.2
 packaging==24.2
@@ -132,7 +143,21 @@ PyYAML==6.0.2
 scipy==1.15.0
 six==1.17.0
 sniffio==1.3.1
-starlette==1.3.1
+# REVERTED from 1.3.1 to production's version, 2026-12-04, because the file
+# did not install at all: `fastapi==0.115.6` requires `starlette<0.42.0`, so
+# `pip install -r` ended in ResolutionImpossible and NEITHER the ncapp image
+# nor the worker could be built from `main`. Dependabot `metno/metviz#40`
+# bumped starlette across a major boundary on its own (merged 15:47 UTC
+# 2026-12-04) and nothing caught it: no CI builds an image or runs the suite,
+# which is `D-007`'s subject.
+#
+# This is a revert to what the running container has and to what #37 pinned --
+# not a new choice. #40 carried no advisory and no CVE, only a version bump,
+# so nothing is reintroduced by going back. Moving to starlette 1.x is a
+# fastapi upgrade as well, and both sit directly under the download API, so it
+# wants doing deliberately with the byte-for-byte export comparison of
+# this project's deployment notes -- not as a transitive side effect.
+starlette==0.41.3
 toolz==1.0.0
 tornado==6.6.1
 typing_extensions==4.12.2
