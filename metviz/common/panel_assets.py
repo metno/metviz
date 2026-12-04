@@ -185,6 +185,24 @@ def asset_url(name: str) -> str:
     return f"/assets/{leaf}"
 
 
+def app_url(path: str) -> str:
+    """Absolute URL for another Panel app, e.g. ``app_url("Catalog")``.
+
+    Derived from the same ``METVIZ_ASSET_BASE`` as :func:`asset_url` by
+    dropping its trailing ``/assets``, so there is one source of truth for
+    "where does the browser reach us". A link between apps has both hazards
+    that function's docstring describes -- it misses the ``/panel`` prefix,
+    and because the apps are EMBEDDED a root-relative href resolves against
+    the embedding site, asking ``cvl.eo.esa.int`` for our catalogue.
+    """
+    leaf = path.lstrip("/")
+    if _ASSET_BASE and "://" in _ASSET_BASE:
+        base = _ASSET_BASE.rstrip("/").removesuffix("/assets")
+        return f"{base}/{leaf}"
+    logger.warning("METVIZ_ASSET_BASE not usable; %s stays root-relative", leaf)
+    return f"/{leaf}"
+
+
 def localise_ipywidget_assets() -> bool:
     """Repoint the bridge's CDN assets locally. Returns True if anything changed.
 
@@ -221,24 +239,6 @@ def localise_ipywidget_assets() -> bool:
         logger.warning("could not localise ipywidget assets (%s); using the public CDN", exc)
 
     return changed
-
-
-def app_url(path: str) -> str:
-    """Absolute URL for another Panel app, e.g. ``app_url("Catalog")``.
-
-    Derived from the same ``METVIZ_ASSET_BASE`` as :func:`asset_url` by
-    dropping its trailing ``/assets``, so there is one source of truth for
-    "where does the browser reach us". A link between apps has both hazards
-    that function's docstring describes -- it misses the ``/panel`` prefix,
-    and because the apps are EMBEDDED a root-relative href resolves against
-    the embedding site, asking ``cvl.eo.esa.int`` for our catalogue.
-    """
-    leaf = path.lstrip("/")
-    if _ASSET_BASE and "://" in _ASSET_BASE:
-        base = _ASSET_BASE.rstrip("/").removesuffix("/assets")
-        return f"{base}/{leaf}"
-    logger.warning("METVIZ_ASSET_BASE not usable; %s stays root-relative", leaf)
-    return f"/{leaf}"
 
 
 def set_app_icons(doc=None) -> bool:

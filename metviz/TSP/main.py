@@ -61,9 +61,9 @@ from bokeh.models import Button, Div
 from common.data import load_data
 from common.data_access import build_data_access
 from common.dataprep import datetime_coords
-from common.html import esc
+from common.html import esc, safe_url
 from common.logging_utils import create_logger
-from common.panel_assets import asset_url, localise_ipywidget_assets, set_app_icons
+from common.panel_assets import app_url, asset_url, localise_ipywidget_assets, set_app_icons
 from common.plotting import plot, plot_quadmesh
 from common.stations import (
     first_valid_station,
@@ -225,13 +225,18 @@ pn.state.on_session_destroyed(callback=lambda ctx: logger.info("session destroye
 # Dashboard (url given) — dataset selection lives in the Search Catalog app.
 # ---------------------------------------------------------------------------
 if "url" not in pn.state.session_args:
-    # No dataset selected: point the user to the Search Catalog app.
+    # No dataset selected: point the user to the Search Catalog app. The href
+    # must be absolute -- see app_url: "/Catalog" misses the /panel prefix and,
+    # because TSP is embedded, would resolve against the embedding site. It
+    # goes through safe_url rather than straight in, so the escaping guard in
+    # tests/test_html_escaping.py can see that it is escaped.
     pn.pane.Bokeh(
         column(
             Div(
                 text=(
                     "<br><b>No dataset selected.</b><br><br>"
-                    "Open the <a href='/Catalog'>Search Catalog</a> to choose a dataset, "
+                    f'Open the <a href="{safe_url(app_url("Catalog"))}">Search Catalog</a> '
+                    "to choose a dataset, "
                     "or pass <code>?url=&lt;OPeNDAP URL&gt;</code> in the address."
                 )
             )
