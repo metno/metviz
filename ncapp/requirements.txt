@@ -68,7 +68,7 @@ pyarrow==23.0.1
 #                 `python:3.13-slim`, `import redis` raises
 #                 ModuleNotFoundError -- which is how this was found, and it
 #                 would have taken the worker down on the first deploy.
-bokeh==3.6.2
+bokeh==3.8.2
 setuptools==84.1.0
 
 # --- xarray's reduction accelerators: NOT optional, and not cosmetic ---
