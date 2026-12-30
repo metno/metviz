@@ -118,7 +118,7 @@ prompt_toolkit==3.0.52
 psutil==7.2.2
 ptyprocess==0.7.0
 pure_eval==0.2.3
-pyarrow==24.0.0
+pyarrow==26.0.1
 pydantic_core==2.46.4
 Pygments==2.20.0
 pyogrio==0.12.1
